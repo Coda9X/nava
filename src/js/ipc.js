@@ -1,0 +1,52 @@
+function getTauriCore() {
+  return window.__TAURI__?.core || null;
+}
+
+function getTauriEvent() {
+  return window.__TAURI__?.event || null;
+}
+
+async function safeInvoke(command, args = {}) {
+  const core = getTauriCore();
+  if (!core) {
+    return null;
+  }
+  return core.invoke(command, args);
+}
+
+export async function listenEvent(eventName, handler) {
+  const eventApi = getTauriEvent();
+  if (!eventApi) {
+    return () => {};
+  }
+  return eventApi.listen(eventName, handler);
+}
+
+export const ipc = {
+  getSystemStats: () => safeInvoke("get_system_stats"),
+  scanModels: () => safeInvoke("scan_models"),
+  fetchRemoteModels: (useSystemProxy) =>
+    safeInvoke("fetch_remote_models", { useSystemProxy }),
+  downloadModel: ({ filename, downloadUrl, fallbackUrl, useSystemProxy }) =>
+    safeInvoke("download_model", {
+      filename,
+      downloadUrl,
+      fallbackUrl,
+      useSystemProxy,
+    }),
+  importManualModel: ({ slug, label, originalFilename, bytes }) =>
+    safeInvoke("import_manual_model", {
+      slug,
+      label,
+      originalFilename,
+      bytes,
+    }),
+  getStorageStats: () => safeInvoke("get_storage_stats"),
+  getConfig: () => safeInvoke("get_config"),
+  saveConfig: (config) => safeInvoke("save_config", { config }),
+  getModelsDir: () => safeInvoke("get_models_dir"),
+  getAppVersion: () => safeInvoke("get_app_version"),
+  minimizeWindow: () => safeInvoke("minimize_window"),
+  closeToTray: () => safeInvoke("close_to_tray"),
+  checkForUpdates: () => safeInvoke("check_for_updates"),
+};

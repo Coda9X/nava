@@ -1,0 +1,168 @@
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+const APP_DIR_NAME: &str = "Nava";
+const MODELS_DIR_NAME: &str = "models";
+const CONFIG_FILE_NAME: &str = "config.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomModelMeta {
+    pub slug: String,
+    pub label: String,
+    pub filename: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConfig {
+    pub theme: String,
+    pub auto_check_updates: bool,
+    pub launch_minimized: bool,
+    #[serde(default = "default_true")]
+    pub use_system_proxy: bool,
+    #[serde(default)]
+    pub custom_models: Vec<CustomModelMeta>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            theme: "dark".to_string(),
+            auto_check_updates: true,
+            launch_minimized: false,
+            use_system_proxy: true,
+            custom_models: Vec::new(),
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn normalized(mut self) -> Self {
+        if self.theme != "light" && self.theme != "dark" {
+            self.theme = "dark".to_string();
+        }
+        self
+    }
+}
+
+pub fn app_data_dir() -> PathBuf {
+    if let Ok(appdata) = env::var("APPDATA") {
+        if !appdata.trim().is_empty() {
+            return PathBuf::from(appdata).join(APP_DIR_NAME);
+        }
+    }
+    if let Ok(home) = env::var("USERPROFILE") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home)
+                .join("AppData")
+                .join("Roaming")
+                .join(APP_DIR_NAME);
+        }
+    }
+    env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(APP_DIR_NAME)
+}
+
+pub fn models_dir() -> PathBuf {
+    app_data_dir().join(MODELS_DIR_NAME)
+}
+
+pub fn config_path() -> PathBuf {
+    app_data_dir().join(CONFIG_FILE_NAME)
+}
+
+pub fn ensure_app_directories() -> io::Result<()> {
+    fs::create_dir_all(app_data_dir())?;
+    fs::create_dir_all(models_dir())?;
+    Ok(())
+}
+
+pub fn load_config_from_path(path: &Path) -> AppConfig {
+    match fs::read_to_string(path) {
+        Ok(contents) => serde_json::from_str::<AppConfig>(&contents)
+            .map(AppConfig::normalized)
+            .unwrap_or_default(),
+        Err(_) => AppConfig::default(),
+    }
+}
+
+pub fn save_config_to_path(path: &Path, config: &AppConfig) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let normalized = config.clone().normalized();
+    let payload = serde_json::to_string_pretty(&normalized)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    let temp_path = path.with_extension("json.tmp");
+    fs::write(&temp_path, payload)?;
+    if path.exists() {
+        fs::remove_file(path)?;
+    }
+    fs::rename(&temp_path, path)?;
+    Ok(())
+}
+
+pub fn load_config() -> AppConfig {
+    let _ = ensure_app_directories();
+    let path = config_path();
+    if !path.exists() {
+        let default_config = AppConfig::default();
+        let _ = save_config_to_path(&path, &default_config);
+        return default_config;
+    }
+    load_config_from_path(&path)
+}
+
+pub fn save_config(config: &AppConfig) -> io::Result<AppConfig> {
+    let normalized = config.clone().normalized();
+    save_config_to_path(&config_path(), &normalized)?;
+    Ok(normalized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn config_round_trip_and_normalization() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_dir = env::temp_dir().join(format!("nava_cfg_test_{stamp}"));
+        let file_path = temp_dir.join("config.json");
+
+        let config = AppConfig {
+            theme: "light".to_string(),
+            auto_check_updates: false,
+            launch_minimized: true,
+            use_system_proxy: false,
+            custom_models: vec![CustomModelMeta {
+                slug: "fa".to_string(),
+                label: "Persian Custom".to_string(),
+                filename: "fa.tzf".to_string(),
+            }],
+        };
+        save_config_to_path(&file_path, &config).unwrap();
+        let loaded = load_config_from_path(&file_path);
+        assert_eq!(loaded, config);
+
+        let invalid = AppConfig {
+            theme: "invalid".to_string(),
+            ..AppConfig::default()
+        };
+        assert_eq!(invalid.normalized().theme, "dark");
+
+        let _ = fs::remove_dir_all(temp_dir);
+    }
+}
