@@ -6,6 +6,7 @@ const navItems = [
   { id: "library", label: "لایبری", icon: "library" },
   { id: "models", label: "مدل‌ها", icon: "models" },
   { id: "settings", label: "تنظیمات", icon: "settings" },
+  { id: "stats", label: "اطلاعات", icon: "stats" },
 ];
 
 export function renderSidebar(container, { activeView, theme, onNavigate, onToggleTheme }) {

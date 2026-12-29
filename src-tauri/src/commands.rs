@@ -1,12 +1,15 @@
+use crate::asr_engine::{resolve_model_for_language, TranscriptionResult};
+use crate::audio_decoder::decode_audio_to_16k_mono;
 use crate::config::{self, AppConfig, CustomModelMeta};
 use crate::model_catalog::{self, RemoteCatalogResult};
-use crate::models::{scan_models_in_dir_with_custom, ModelInfo};
+use crate::models::{scan_models_in_dir_with_custom, ModelInfo, ModelKind, ModelStatus};
+use crate::stats::{self, AppStats, StatsSummary};
 use crate::storage::{calculate_storage_stats, StorageStats};
 use crate::system_stats::{read_current_stats, SystemStats};
 use crate::window_manager::{destroy_main_window, minimize_main_window};
 use crate::AppState;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::UpdaterExt;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,6 +42,75 @@ pub async fn scan_models(state: State<'_, AppState>) -> Result<Vec<ModelInfo>, S
     tokio::task::spawn_blocking(move || scan_models_in_dir_with_custom(&dir, &custom_models))
         .await
         .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn list_installed_asr_models(state: State<'_, AppState>) -> Result<Vec<ModelInfo>, String> {
+    let dir = config::models_dir();
+    let custom_models = state
+        .config
+        .lock()
+        .map_err(|err| err.to_string())?
+        .custom_models
+        .clone();
+    tokio::task::spawn_blocking(move || {
+        scan_models_in_dir_with_custom(&dir, &custom_models)
+            .into_iter()
+            .filter(|m| m.installed && m.kind == ModelKind::Language && m.status == ModelStatus::Ok)
+            .collect()
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn transcribe_audio_file(
+    app: AppHandle,
+    file_path: String,
+    language: String,
+) -> Result<TranscriptionResult, String> {
+    let dir = config::models_dir();
+    let asr_path = resolve_model_for_language(&dir, &language)?;
+    let vad_path = dir.join("silero_vad.onnx");
+    let audio_path = std::path::PathBuf::from(file_path);
+
+    tokio::task::spawn_blocking(move || {
+        let samples = decode_audio_to_16k_mono(&audio_path)?;
+        let state = app.state::<AppState>();
+        let result = {
+            let mut engine = state.asr_engine.lock().map_err(|err| err.to_string())?;
+            engine.transcribe_samples(&asr_path, &vad_path, &language, &samples)?
+        };
+        let word_count = result.words.len() as u64;
+        if let Ok(mut guard) = state.stats.lock() {
+            stats::record_session_in_stats(
+                &mut guard,
+                word_count,
+                result.duration_ms,
+                &result.language,
+                Some("Nava Playground"),
+            );
+            let _ = stats::save_stats(&guard);
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub fn get_stats(state: State<'_, AppState>) -> Result<StatsSummary, String> {
+    let guard = state.stats.lock().map_err(|err| err.to_string())?;
+    Ok(stats::summarize_stats(&guard))
+}
+
+#[tauri::command]
+pub fn reset_stats(state: State<'_, AppState>) -> Result<StatsSummary, String> {
+    let empty = AppStats::default();
+    stats::save_stats(&empty).map_err(|err| err.to_string())?;
+    let mut guard = state.stats.lock().map_err(|err| err.to_string())?;
+    *guard = empty;
+    Ok(stats::summarize_stats(&guard))
 }
 
 #[tauri::command]

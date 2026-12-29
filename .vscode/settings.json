@@ -1,3 +1,6 @@
 {
-    "chat.disableAIFeatures": false
+    "chat.disableAIFeatures": false,
+    "rust-analyzer.linkedProjects": [
+        "src-tauri/Cargo.toml"
+    ]
 }

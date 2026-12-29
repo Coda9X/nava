@@ -8,8 +8,18 @@ import {
   updateDashboardStats,
   updateDashboardStorage,
 } from "./views/dashboard.js";
-import { renderPlaygroundView } from "./views/playground.js";
+import {
+  renderPlaygroundEmpty,
+  renderPlaygroundError,
+  renderPlaygroundLoading,
+  renderPlaygroundResult,
+  renderPlaygroundView,
+  resetPlaygroundTranscribeButton,
+  updatePlaygroundModels,
+  updatePlaygroundSelectedFile,
+} from "./views/playground.js";
 import { renderLibraryView } from "./views/library.js";
+import { renderStatsView, updateStatsView } from "./views/stats.js";
 import {
   renderModelsView,
   updateModelsView,
@@ -29,6 +39,9 @@ const appState = {
   modelsDir: "%APPDATA%\\Nava\\models",
   remoteCatalog: null,
   downloadProgress: {},
+  installedAsrModels: [],
+  selectedAudioPath: null,
+  lastTranscriptText: "",
   config: {
     theme: "dark",
     autoCheckUpdates: true,
@@ -54,6 +67,106 @@ function switchView(viewId) {
   const target = document.getElementById(`view-${viewId}`);
   if (target) {
     target.classList.add("active");
+  }
+  if (viewId === "playground") {
+    refreshInstalledAsrModels();
+  }
+  if (viewId === "stats") {
+    refreshLocalStats();
+  }
+}
+
+async function refreshInstalledAsrModels() {
+  try {
+    const models = await ipc.listInstalledAsrModels();
+    appState.installedAsrModels = models || [];
+  } catch (_err) {
+    appState.installedAsrModels = [];
+  }
+  const hasModels = appState.installedAsrModels.length > 0;
+  updatePlaygroundModels(appState.installedAsrModels);
+  updatePlaygroundSelectedFile(appState.selectedAudioPath, hasModels);
+  if (!appState.lastTranscriptText) {
+    renderPlaygroundEmpty(hasModels);
+  }
+}
+
+async function refreshLocalStats() {
+  try {
+    const summary = await ipc.getStats();
+    if (summary) {
+      updateStatsView(summary);
+    }
+  } catch (_err) {}
+}
+
+async function handleResetStats() {
+  try {
+    const summary = await ipc.resetStats();
+    if (summary) {
+      updateStatsView(summary);
+    }
+    showToast("آمار محلی بازنشانی شد.");
+  } catch (_err) {
+    showToast("خطا در بازنشانی آمار.");
+  }
+}
+
+async function handlePickPlaygroundAudio() {
+  try {
+    const selected = await ipc.pickAudioFile();
+    if (!selected) {
+      return;
+    }
+    appState.selectedAudioPath = selected;
+    updatePlaygroundSelectedFile(
+      selected,
+      appState.installedAsrModels.length > 0
+    );
+  } catch (_err) {
+    showToast("خطا در انتخاب فایل صوتی.");
+  }
+}
+
+async function handleTranscribeAudio(language) {
+  if (!appState.selectedAudioPath || !language) {
+    showToast("مدل زبان و فایل صوتی را انتخاب کنید.");
+    return;
+  }
+  renderPlaygroundLoading();
+  try {
+    const result = await ipc.transcribeAudioFile({
+      filePath: appState.selectedAudioPath,
+      language,
+    });
+    if (result) {
+      appState.lastTranscriptText = result.text || "";
+      renderPlaygroundResult(result);
+      showToast("تبدیل صوت به متن با موفقیت انجام شد.");
+      await refreshLocalStats();
+    } else {
+      renderPlaygroundError("پاسخی از موتور ASR دریافت نشد.");
+    }
+  } catch (err) {
+    renderPlaygroundError(
+      typeof err === "string" ? err : "خطا در اجرای موتور ASR."
+    );
+  } finally {
+    resetPlaygroundTranscribeButton(
+      Boolean(appState.selectedAudioPath && appState.installedAsrModels.length > 0)
+    );
+  }
+}
+
+async function handleCopyTranscript() {
+  if (!appState.lastTranscriptText) {
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(appState.lastTranscriptText);
+    showToast("متن در کلیپ‌بورد کپی شد.");
+  } catch (_err) {
+    showToast("خطا در کپی متن.");
   }
 }
 
@@ -117,6 +230,7 @@ async function refreshModelsAndStorage(announce = false) {
     if (storage) {
       updateDashboardStorage(storage);
     }
+    await refreshInstalledAsrModels();
     if (announce) {
       showToast("سلامت فایل‌های مدل با موفقیت بررسی شد.");
     }
@@ -297,7 +411,11 @@ async function bootstrap() {
   renderDashboardView(document.getElementById("view-dashboard"), {
     onRescan: () => refreshModelsAndStorage(true),
   });
-  renderPlaygroundView(document.getElementById("view-playground"));
+  renderPlaygroundView(document.getElementById("view-playground"), {
+    onSelectFile: handlePickPlaygroundAudio,
+    onTranscribe: handleTranscribeAudio,
+    onCopyText: handleCopyTranscript,
+  });
   renderLibraryView(document.getElementById("view-library"));
   renderModelsView(document.getElementById("view-models"), {
     useSystemProxy: appState.config.useSystemProxy,
@@ -311,6 +429,9 @@ async function bootstrap() {
     theme: appState.config.theme,
     onToggleTheme: handleToggleTheme,
     onCheckUpdates: handleCheckUpdates,
+  });
+  renderStatsView(document.getElementById("view-stats"), {
+    onResetStats: handleResetStats,
   });
 
   applyTheme(appState.config.theme);
@@ -344,6 +465,7 @@ async function bootstrap() {
   });
 
   await refreshModelsAndStorage(false);
+  await refreshLocalStats();
 }
 
 bootstrap();

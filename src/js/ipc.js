@@ -25,6 +25,31 @@ export async function listenEvent(eventName, handler) {
 export const ipc = {
   getSystemStats: () => safeInvoke("get_system_stats"),
   scanModels: () => safeInvoke("scan_models"),
+  listInstalledAsrModels: () => safeInvoke("list_installed_asr_models"),
+  transcribeAudioFile: ({ filePath, language }) =>
+    safeInvoke("transcribe_audio_file", { filePath, language }),
+  getStats: () => safeInvoke("get_stats"),
+  resetStats: () => safeInvoke("reset_stats"),
+  pickAudioFile: async () => {
+    const dialog = window.__TAURI__?.dialog;
+    if (!dialog || typeof dialog.open !== "function") {
+      return null;
+    }
+    const selected = await dialog.open({
+      multiple: false,
+      directory: false,
+      filters: [
+        {
+          name: "Audio",
+          extensions: ["wav", "mp3", "m4a", "aac", "ogg", "opus"],
+        },
+      ],
+    });
+    if (typeof selected === "string" && selected.length > 0) {
+      return selected;
+    }
+    return null;
+  },
   fetchRemoteModels: (useSystemProxy) =>
     safeInvoke("fetch_remote_models", { useSystemProxy }),
   downloadModel: ({ filename, downloadUrl, fallbackUrl, useSystemProxy }) =>
