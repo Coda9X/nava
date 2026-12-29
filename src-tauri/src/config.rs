@@ -18,6 +18,58 @@ pub struct CustomModelMeta {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct FloatingBarConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_floating_mode")]
+    pub mode: String,
+    #[serde(default = "default_floating_size")]
+    pub size: String,
+    #[serde(default = "default_floating_radius")]
+    pub radius: String,
+    #[serde(default = "default_true")]
+    pub sound_enabled: bool,
+    #[serde(default = "default_hotkey")]
+    pub hotkey: String,
+    #[serde(default)]
+    pub x: Option<i32>,
+    #[serde(default)]
+    pub y: Option<i32>,
+}
+
+fn default_floating_mode() -> String {
+    "free".to_string()
+}
+
+fn default_floating_size() -> String {
+    "medium".to_string()
+}
+
+fn default_floating_radius() -> String {
+    "pill".to_string()
+}
+
+fn default_hotkey() -> String {
+    "CommandOrControl+Shift+Space".to_string()
+}
+
+impl Default for FloatingBarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: default_floating_mode(),
+            size: default_floating_size(),
+            radius: default_floating_radius(),
+            sound_enabled: true,
+            hotkey: default_hotkey(),
+            x: None,
+            y: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     pub theme: String,
     pub auto_check_updates: bool,
@@ -26,6 +78,8 @@ pub struct AppConfig {
     pub use_system_proxy: bool,
     #[serde(default)]
     pub custom_models: Vec<CustomModelMeta>,
+    #[serde(default)]
+    pub floating_bar: FloatingBarConfig,
 }
 
 fn default_true() -> bool {
@@ -40,6 +94,7 @@ impl Default for AppConfig {
             launch_minimized: false,
             use_system_proxy: true,
             custom_models: Vec::new(),
+            floating_bar: FloatingBarConfig::default(),
         }
     }
 }
@@ -48,6 +103,24 @@ impl AppConfig {
     pub fn normalized(mut self) -> Self {
         if self.theme != "light" && self.theme != "dark" {
             self.theme = "dark".to_string();
+        }
+        if self.floating_bar.mode != "free" && self.floating_bar.mode != "dock" {
+            self.floating_bar.mode = default_floating_mode();
+        }
+        if self.floating_bar.size != "compact"
+            && self.floating_bar.size != "medium"
+            && self.floating_bar.size != "large"
+        {
+            self.floating_bar.size = default_floating_size();
+        }
+        if self.floating_bar.radius != "sharp"
+            && self.floating_bar.radius != "rounded"
+            && self.floating_bar.radius != "pill"
+        {
+            self.floating_bar.radius = default_floating_radius();
+        }
+        if self.floating_bar.hotkey.trim().is_empty() {
+            self.floating_bar.hotkey = default_hotkey();
         }
         self
     }
@@ -152,6 +225,16 @@ mod tests {
                 label: "Persian Custom".to_string(),
                 filename: "fa.tzf".to_string(),
             }],
+            floating_bar: FloatingBarConfig {
+                enabled: true,
+                mode: "dock".to_string(),
+                size: "compact".to_string(),
+                radius: "rounded".to_string(),
+                sound_enabled: false,
+                hotkey: "CommandOrControl+Shift+Space".to_string(),
+                x: Some(120),
+                y: Some(240),
+            },
         };
         save_config_to_path(&file_path, &config).unwrap();
         let loaded = load_config_from_path(&file_path);

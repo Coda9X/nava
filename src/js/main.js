@@ -29,6 +29,7 @@ import {
 } from "./views/models.js";
 import {
   renderSettingsView,
+  updateFloatingSettingsUI,
   updateSettingsPaths,
   updateSettingsThemeButton,
 } from "./views/settings.js";
@@ -48,6 +49,16 @@ const appState = {
     launchMinimized: false,
     useSystemProxy: true,
     customModels: [],
+    floatingBar: {
+      enabled: false,
+      mode: "free",
+      size: "medium",
+      radius: "pill",
+      soundEnabled: true,
+      hotkey: "CommandOrControl+Shift+Space",
+      x: null,
+      y: null,
+    },
   },
 };
 
@@ -184,6 +195,23 @@ function renderCatalog() {
     },
     onSubmitOfflineForm: handleOfflineAddModel,
   });
+}
+
+async function handleFloatingConfigChange(partial) {
+  appState.config.floatingBar = {
+    ...appState.config.floatingBar,
+    ...partial,
+  };
+  updateFloatingSettingsUI(appState.config.floatingBar);
+  try {
+    const saved = await ipc.saveConfig(appState.config);
+    if (saved) {
+      appState.config = saved;
+    }
+    await ipc.applyFloatingConfig();
+  } catch (_err) {
+    showToast("خطا در اعمال تنظیمات نوار شناور.");
+  }
 }
 
 async function handleToggleTheme() {
@@ -427,8 +455,10 @@ async function bootstrap() {
     modelsDir: appState.modelsDir,
     version: appState.version,
     theme: appState.config.theme,
+    floatingBar: appState.config.floatingBar,
     onToggleTheme: handleToggleTheme,
     onCheckUpdates: handleCheckUpdates,
+    onFloatingChange: handleFloatingConfigChange,
   });
   renderStatsView(document.getElementById("view-stats"), {
     onResetStats: handleResetStats,

@@ -1,9 +1,12 @@
 use crate::asr_engine::{resolve_model_for_language, TranscriptionResult};
 use crate::audio_decoder::decode_audio_to_16k_mono;
 use crate::config::{self, AppConfig, CustomModelMeta};
+use crate::floating_window;
+use crate::mic::{self, DictationStateSnapshot, MicDeviceInfo};
 use crate::model_catalog::{self, RemoteCatalogResult};
 use crate::models::{scan_models_in_dir_with_custom, ModelInfo, ModelKind, ModelStatus};
 use crate::stats::{self, AppStats, StatsSummary};
+use crate::typer::{self, CueKind, TargetLockInfo};
 use crate::storage::{calculate_storage_stats, StorageStats};
 use crate::system_stats::{read_current_stats, SystemStats};
 use crate::window_manager::{destroy_main_window, minimize_main_window};
@@ -111,6 +114,139 @@ pub fn reset_stats(state: State<'_, AppState>) -> Result<StatsSummary, String> {
     let mut guard = state.stats.lock().map_err(|err| err.to_string())?;
     *guard = empty;
     Ok(stats::summarize_stats(&guard))
+}
+
+#[tauri::command]
+pub fn show_floating_bar(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|err| err.to_string())?
+        .floating_bar
+        .clone();
+    floating_window::create_floating_window(&app, &cfg).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn hide_floating_bar(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let _ = floating_window::destroy_floating_window(&app);
+    let mut guard = state.config.lock().map_err(|err| err.to_string())?;
+    guard.floating_bar.enabled = false;
+    let saved = config::save_config(&guard).map_err(|err| err.to_string())?;
+    *guard = saved;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn apply_floating_config(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|err| err.to_string())?
+        .floating_bar
+        .clone();
+    if cfg.enabled {
+        floating_window::create_floating_window(&app, &cfg).map_err(|err| err.to_string())?;
+        floating_window::update_floating_geometry(&app, &cfg).map_err(|err| err.to_string())?;
+    } else {
+        floating_window::destroy_floating_window(&app).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_floating_position(
+    state: State<'_, AppState>,
+    x: i32,
+    y: i32,
+) -> Result<(), String> {
+    let mut guard = state.config.lock().map_err(|err| err.to_string())?;
+    guard.floating_bar.x = Some(x);
+    guard.floating_bar.y = Some(y);
+    let saved = config::save_config(&guard).map_err(|err| err.to_string())?;
+    *guard = saved;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_mic_devices() -> Result<Vec<MicDeviceInfo>, String> {
+    mic::list_input_devices()
+}
+
+#[tauri::command]
+pub fn toggle_mic_mute(state: State<'_, AppState>) -> Result<bool, String> {
+    let guard = state.mic.lock().map_err(|err| err.to_string())?;
+    Ok(guard.toggle_mute())
+}
+
+#[tauri::command]
+pub fn start_dictation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_name: Option<String>,
+    language: String,
+) -> Result<DictationStateSnapshot, String> {
+    let sound_enabled = state
+        .config
+        .lock()
+        .map_err(|err| err.to_string())?
+        .floating_bar
+        .sound_enabled;
+    let mut mic_guard = state.mic.lock().map_err(|err| err.to_string())?;
+    mic::start_dictation_loop(app, &mut mic_guard, device_name, language, sound_enabled)
+}
+
+#[tauri::command]
+pub fn pause_dictation(
+    state: State<'_, AppState>,
+) -> Result<DictationStateSnapshot, String> {
+    let sound_enabled = state
+        .config
+        .lock()
+        .map_err(|err| err.to_string())?
+        .floating_bar
+        .sound_enabled;
+    let mut mic_guard = state.mic.lock().map_err(|err| err.to_string())?;
+    if mic_guard.is_recording() {
+        mic_guard.stop();
+        typer::play_cue(CueKind::Pause, sound_enabled);
+    }
+    Ok(mic_guard.snapshot())
+}
+
+#[tauri::command]
+pub fn get_dictation_state(
+    state: State<'_, AppState>,
+) -> Result<DictationStateSnapshot, String> {
+    let guard = state.mic.lock().map_err(|err| err.to_string())?;
+    Ok(guard.snapshot())
+}
+
+#[tauri::command]
+pub fn toggle_target_lock(state: State<'_, AppState>) -> Result<TargetLockInfo, String> {
+    let sound_enabled = state
+        .config
+        .lock()
+        .map_err(|err| err.to_string())?
+        .floating_bar
+        .sound_enabled;
+    let mut guard = state.typer.lock().map_err(|err| err.to_string())?;
+    let info = guard.toggle_lock();
+    typer::play_cue(
+        if info.locked {
+            CueKind::Lock
+        } else {
+            CueKind::Unlock
+        },
+        sound_enabled,
+    );
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn get_target_lock(state: State<'_, AppState>) -> Result<TargetLockInfo, String> {
+    let guard = state.typer.lock().map_err(|err| err.to_string())?;
+    Ok(guard.info())
 }
 
 #[tauri::command]

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nava Bar</title>
+  <link rel="stylesheet" href="../styles/fonts.css">
+  <link rel="stylesheet" href="../styles/theme.css">
+  <link rel="stylesheet" href="floating.css">
+</head>
+<body>
+  <div class="floating-bar size-medium radius-pill" id="floatingBar">
+    <button class="bar-btn drag-handle" data-tauri-drag-region type="button" title="جابه‌جایی">
+      <svg class="icon" data-tauri-drag-region viewBox="0 0 24 24"><circle cx="9" cy="7" r="1"/><circle cx="15" cy="7" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="17" r="1"/><circle cx="15" cy="17" r="1"/></svg>
+    </button>
+
+    <button class="bar-btn record-btn" id="btnRecord" type="button" title="شروع / توقف">
+      <span class="pulse-ring" id="pulseRing"></span>
+      <svg class="icon" id="recordIcon" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v4"/><path d="M15 10V6a3 3 0 0 0-1-2.2"/><path d="M6 10a6 6 0 0 0 12 0"/><path d="M12 16v5"/><path d="M9 21h6"/></svg>
+    </button>
+
+    <div class="bar-group">
+      <select class="bar-select" id="micSelect" title="میکروفون"></select>
+      <button class="bar-btn" id="btnMute" type="button" title="قطع / وصل صدا">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M16 9a5 5 0 0 1 0 6"/></svg>
+      </button>
+    </div>
+
+    <select class="bar-select model-select" id="modelSelect" title="مدل زبان"></select>
+
+    <button class="bar-btn" id="btnLock" type="button" title="قفل پنجره هدف">
+      <svg class="icon" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+    </button>
+
+    <button class="bar-btn close-btn" id="btnCloseBar" type="button" title="بستن نوار شناور">
+      <svg class="icon" viewBox="0 0 24 24"><path d="M7 7l4 4"/><path d="M13 13l4 4"/><path d="M17 7l-10 10"/></svg>
+    </button>
+  </div>
+  <script type="module" src="floating.js"></script>
+</body>
+</html>

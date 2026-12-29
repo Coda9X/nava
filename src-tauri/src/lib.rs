@@ -2,26 +2,34 @@ mod asr_engine;
 mod audio_decoder;
 mod commands;
 mod config;
+mod floating_window;
+mod mic;
 mod model_catalog;
 mod models;
 mod stats;
 mod storage;
 mod system_stats;
 mod tray;
+mod typer;
 mod window_manager;
 
 use asr_engine::AsrEngine;
 use config::AppConfig;
+use mic::MicController;
 use stats::AppStats;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{Manager, RunEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use typer::{CueKind, TyperState};
 
 pub struct AppState {
     pub quitting: AtomicBool,
     pub config: Mutex<AppConfig>,
     pub asr_engine: Mutex<AsrEngine>,
     pub stats: Mutex<AppStats>,
+    pub mic: Mutex<MicController>,
+    pub typer: Mutex<TyperState>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -29,15 +37,60 @@ pub fn run() {
     let initial_config = config::load_config();
     let initial_stats = stats::load_stats();
     let launch_minimized = initial_config.launch_minimized;
+    let initial_floating = initial_config.floating_bar.clone();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        let state = app.state::<AppState>();
+                        let (sound_enabled, fallback_lang) = state
+                            .config
+                            .lock()
+                            .ok()
+                            .map(|c| {
+                                let lang = c
+                                    .custom_models
+                                    .first()
+                                    .map(|m| m.slug.clone())
+                                    .unwrap_or_else(|| "fa".to_string());
+                                (c.floating_bar.sound_enabled, lang)
+                            })
+                            .unwrap_or((true, "fa".to_string()));
+                        if let Ok(mut mic_guard) = state.mic.lock() {
+                            if mic_guard.is_recording() {
+                                mic_guard.stop();
+                                typer::play_cue(CueKind::Pause, sound_enabled);
+                            } else {
+                                let snap = mic_guard.snapshot();
+                                let lang = if snap.language.trim().is_empty() {
+                                    fallback_lang
+                                } else {
+                                    snap.language
+                                };
+                                let _ = mic::start_dictation_loop(
+                                    app.clone(),
+                                    &mut mic_guard,
+                                    snap.device_name,
+                                    lang,
+                                    sound_enabled,
+                                );
+                            }
+                        };
+                    }
+                })
+                .build(),
+        )
         .manage(AppState {
             quitting: AtomicBool::new(false),
             config: Mutex::new(initial_config),
             asr_engine: Mutex::new(AsrEngine::default()),
             stats: Mutex::new(initial_stats),
+            mic: Mutex::new(MicController::default()),
+            typer: Mutex::new(TyperState::default()),
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_system_stats,
@@ -46,6 +99,17 @@ pub fn run() {
             commands::transcribe_audio_file,
             commands::get_stats,
             commands::reset_stats,
+            commands::show_floating_bar,
+            commands::hide_floating_bar,
+            commands::apply_floating_config,
+            commands::save_floating_position,
+            commands::list_mic_devices,
+            commands::toggle_mic_mute,
+            commands::start_dictation,
+            commands::pause_dictation,
+            commands::get_dictation_state,
+            commands::toggle_target_lock,
+            commands::get_target_lock,
             commands::fetch_remote_models,
             commands::download_model,
             commands::import_manual_model,
@@ -61,8 +125,14 @@ pub fn run() {
         .setup(move |app| {
             let _ = config::ensure_app_directories();
             tray::setup_tray(app.handle())?;
+            let _ = app
+                .global_shortcut()
+                .register(initial_floating.hotkey.as_str());
             if !launch_minimized {
                 window_manager::create_main_window(app.handle())?;
+            }
+            if initial_floating.enabled {
+                let _ = floating_window::create_floating_window(app.handle(), &initial_floating);
             }
             system_stats::start_stats_monitor(app.handle().clone());
             Ok(())

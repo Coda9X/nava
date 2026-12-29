@@ -1,0 +1,157 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: "Dastkhat", "Vazirmatn", system-ui, sans-serif;
+}
+
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+}
+
+.floating-bar {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.floating-bar.radius-sharp {
+  border-radius: 6px;
+}
+
+.floating-bar.radius-rounded {
+  border-radius: 14px;
+}
+
+.floating-bar.radius-pill {
+  border-radius: 999px;
+}
+
+.floating-bar.size-compact {
+  gap: 5px;
+  padding: 0 8px;
+}
+
+.floating-bar.size-large {
+  gap: 10px;
+  padding: 0 14px;
+}
+
+.bar-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.bar-btn {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.bar-btn:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.bar-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.bar-btn.muted {
+  background: var(--warning-soft);
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+.bar-btn.recording {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.bar-btn.close-btn:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.drag-handle {
+  cursor: grab;
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+}
+
+.pulse-ring {
+  position: absolute;
+  inset: -3px;
+  border-radius: 999px;
+  border: 2px solid var(--danger);
+  opacity: 0;
+  transform: scale(0.9);
+  pointer-events: none;
+  transition: transform 0.08s linear, opacity 0.08s linear;
+}
+
+.bar-select {
+  height: 30px;
+  min-width: 90px;
+  max-width: 150px;
+  flex: 1;
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 0 10px;
+  outline: none;
+  cursor: pointer;
+}
+
+.model-select {
+  max-width: 120px;
+}
+
+.icon {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

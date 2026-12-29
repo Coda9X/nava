@@ -30,6 +30,15 @@ export const ipc = {
     safeInvoke("transcribe_audio_file", { filePath, language }),
   getStats: () => safeInvoke("get_stats"),
   resetStats: () => safeInvoke("reset_stats"),
+  showFloatingBar: () => safeInvoke("show_floating_bar"),
+  hideFloatingBar: () => safeInvoke("hide_floating_bar"),
+  applyFloatingConfig: () => safeInvoke("apply_floating_config"),
+  saveFloatingPosition: (x, y) => safeInvoke("save_floating_position", { x, y }),
+  listMicDevices: () => safeInvoke("list_mic_devices"),
+  toggleMicMute: () => safeInvoke("toggle_mic_mute"),
+  getDictationState: () => safeInvoke("get_dictation_state"),
+  toggleTargetLock: () => safeInvoke("toggle_target_lock"),
+  getTargetLock: () => safeInvoke("get_target_lock"),
   pickAudioFile: async () => {
     const dialog = window.__TAURI__?.dialog;
     if (!dialog || typeof dialog.open !== "function") {
