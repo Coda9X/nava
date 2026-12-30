@@ -12,8 +12,10 @@ config.json
 .env.*
 *.key
 nava.key
+nava.key.pub
 *.pem
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+.vscode
