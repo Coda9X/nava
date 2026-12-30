@@ -26,14 +26,22 @@ export const ipc = {
   getSystemStats: () => safeInvoke("get_system_stats"),
   scanModels: () => safeInvoke("scan_models"),
   listInstalledAsrModels: () => safeInvoke("list_installed_asr_models"),
-  transcribeAudioFile: ({ filePath, language }) =>
-    safeInvoke("transcribe_audio_file", { filePath, language }),
+  transcribeAudioFile: ({ filePath, language, bypassConversion }) =>
+    safeInvoke("transcribe_audio_file", {
+      filePath,
+      language,
+      bypassConversion: Boolean(bypassConversion),
+    }),
   getStats: () => safeInvoke("get_stats"),
   resetStats: () => safeInvoke("reset_stats"),
   showFloatingBar: () => safeInvoke("show_floating_bar"),
   hideFloatingBar: () => safeInvoke("hide_floating_bar"),
   applyFloatingConfig: () => safeInvoke("apply_floating_config"),
   saveFloatingPosition: (x, y) => safeInvoke("save_floating_position", { x, y }),
+  snapFloatingToEdge: () => safeInvoke("snap_floating_to_edge"),
+  setFloatingDockCollapsed: ({ collapsed, edge }) =>
+    safeInvoke("set_floating_dock_collapsed", { collapsed, edge }),
+  downloadSileroVad: () => safeInvoke("download_silero_vad"),
   listMicDevices: () => safeInvoke("list_mic_devices"),
   toggleMicMute: () => safeInvoke("toggle_mic_mute"),
   startPlaygroundStream: ({ deviceName, language }) =>

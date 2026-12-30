@@ -16,11 +16,16 @@ import {
   renderPlaygroundResult,
   renderPlaygroundView,
   resetPlaygroundTranscribeButton,
+  setPlaygroundLiveError,
+  updatePlaygroundLivePartial,
+  updatePlaygroundLiveWords,
+  updatePlaygroundLoadingStage,
   updatePlaygroundMicLevel,
   updatePlaygroundMics,
   updatePlaygroundModels,
   updatePlaygroundSelectedFile,
   updatePlaygroundStreamState,
+  updatePlaygroundVadStatus,
 } from "./views/playground.js";
 import { renderLibraryView } from "./views/library.js";
 import { renderStatsView, updateStatsView } from "./views/stats.js";
@@ -46,6 +51,7 @@ const appState = {
   downloadProgress: {},
   installedAsrModels: [],
   selectedAudioPath: null,
+  bypassConversion: false,
   lastTranscriptText: "",
   lastModels: [],
   streamRecording: false,
@@ -63,6 +69,8 @@ const appState = {
       mode: "free",
       size: "medium",
       radius: "pill",
+      scalePercent: 100,
+      radiusPx: 24,
       soundEnabled: true,
       hotkey: "CommandOrControl+Shift+Space",
       x: null,
@@ -121,23 +129,77 @@ async function handleTogglePlaygroundStream({ language, deviceName }) {
       await ipc.pauseDictation();
       appState.streamRecording = false;
       updatePlaygroundStreamState(false);
+      updatePlaygroundLivePartial("", false);
       await refreshLocalStats();
     } else {
       if (!language) {
-        showToast("مدل زبان را انتخاب کنید.");
+        const msg = "مدل زبان را انتخاب کنید.";
+        setPlaygroundLiveError(msg);
+        showToast(msg);
         return;
       }
+      setPlaygroundLiveError("");
       appState.streamWords = [];
       appState.streamText = "";
       appState.streamDurationMs = 0;
+      appState.lastTranscriptText = "";
+      updatePlaygroundLiveWords([]);
+      updatePlaygroundLivePartial("", true);
       await ipc.startPlaygroundStream({ deviceName, language });
       appState.streamRecording = true;
       updatePlaygroundStreamState(true);
     }
   } catch (err) {
+    const msg = typeof err === "string" ? err : "خطا در استریم میکروفون.";
     appState.streamRecording = false;
     updatePlaygroundStreamState(false);
-    showToast(typeof err === "string" ? err : "خطا در استریم میکروفون.");
+    updatePlaygroundLivePartial("", false);
+    setPlaygroundLiveError(msg);
+    showToast(msg);
+  }
+}
+
+function handleClearLiveTranscript() {
+  appState.streamWords = [];
+  appState.streamText = "";
+  appState.streamDurationMs = 0;
+  appState.lastTranscriptText = "";
+  setPlaygroundLiveError("");
+  updatePlaygroundLiveWords([]);
+  updatePlaygroundLivePartial("", appState.streamRecording);
+}
+
+async function handleDownloadSileroVad() {
+  const buttons = [
+    document.getElementById("dashboardDownloadVadBtn"),
+    document.getElementById("modelsDownloadVadBtn"),
+    document.getElementById("playgroundDownloadVadBtn"),
+  ].filter(Boolean);
+  buttons.forEach((btn) => {
+    btn.disabled = true;
+    const span = btn.querySelector("span");
+    if (span) {
+      span.textContent = "در حال دانلود...";
+    }
+  });
+  try {
+    await ipc.downloadSileroVad();
+    showToast("فایل silero_vad.onnx با موفقیت دانلود و آماده شد.");
+    setPlaygroundLiveError("");
+    await refreshModelsAndStorage(false);
+    renderCatalog();
+  } catch (err) {
+    const msg = typeof err === "string" ? err : "خطا در دانلود silero_vad.onnx.";
+    setPlaygroundLiveError(msg);
+    showToast(msg);
+  } finally {
+    buttons.forEach((btn) => {
+      btn.disabled = false;
+      const span = btn.querySelector("span");
+      if (span) {
+        span.textContent = "دانلود Silero VAD";
+      }
+    });
   }
 }
 
@@ -178,16 +240,22 @@ async function handlePickPlaygroundAudio() {
   }
 }
 
-async function handleTranscribeAudio(language) {
+async function handleTranscribeAudio({ language, bypassConversion }) {
   if (!appState.selectedAudioPath || !language) {
     showToast("مدل زبان و فایل صوتی را انتخاب کنید.");
     return;
   }
-  renderPlaygroundLoading();
+  appState.bypassConversion = Boolean(bypassConversion);
+  renderPlaygroundLoading(
+    appState.bypassConversion
+      ? "در حال خواندن مستقیم فایل WAV (16kHz مونو)..."
+      : "در حال خواندن و دیکود فایل صوتی..."
+  );
   try {
     const result = await ipc.transcribeAudioFile({
       filePath: appState.selectedAudioPath,
       language,
+      bypassConversion: appState.bypassConversion,
     });
     if (result) {
       appState.lastTranscriptText = result.text || "";
@@ -297,6 +365,7 @@ async function refreshModelsAndStorage(announce = false) {
       appState.lastModels = models;
       updateDashboardModels(models);
       updateModelsView(models, false);
+      updatePlaygroundVadStatus(models);
     }
     if (storage) {
       updateDashboardStorage(storage);
@@ -481,12 +550,15 @@ async function bootstrap() {
 
   renderDashboardView(document.getElementById("view-dashboard"), {
     onRescan: () => refreshModelsAndStorage(true),
+    onDownloadVad: handleDownloadSileroVad,
   });
   renderPlaygroundView(document.getElementById("view-playground"), {
     onSelectFile: handlePickPlaygroundAudio,
     onTranscribe: handleTranscribeAudio,
     onCopyText: handleCopyTranscript,
+    onClearLive: handleClearLiveTranscript,
     onToggleStream: handleTogglePlaygroundStream,
+    onDownloadVad: handleDownloadSileroVad,
   });
   renderLibraryView(document.getElementById("view-library"));
   renderModelsView(document.getElementById("view-models"), {
@@ -494,6 +566,7 @@ async function bootstrap() {
     onRefreshRemote: handleRefreshRemoteModels,
     onToggleProxy: handleToggleProxy,
     onUploadFile: importLocalFile,
+    onDownloadVad: handleDownloadSileroVad,
   });
   renderSettingsView(document.getElementById("view-settings"), {
     modelsDir: appState.modelsDir,
@@ -553,34 +626,77 @@ async function bootstrap() {
     if (snap && appState.streamRecording && !snap.recording) {
       appState.streamRecording = false;
       updatePlaygroundStreamState(false);
+      updatePlaygroundLivePartial("", false);
     }
   });
 
-  await listenEvent("playground-transcript", (event) => {
-    if (!appState.streamRecording) {
+  await listenEvent("dictation-alert", (event) => {
+    const message = typeof event.payload === "string" ? event.payload : "";
+    if (!message) {
       return;
     }
+    setPlaygroundLiveError(message);
+    showToast(message);
+  });
+
+  await listenEvent("playground-partial", (event) => {
+    const payload = event.payload;
+    if (!payload) {
+      return;
+    }
+    updatePlaygroundLivePartial(payload.text || "", appState.streamRecording);
+  });
+
+  await listenEvent("playground-transcribe-stage", (event) => {
+    const payload = event.payload;
+    if (!payload) {
+      return;
+    }
+    updatePlaygroundLoadingStage(payload);
+  });
+
+  await listenEvent("playground-transcript", (event) => {
     const chunk = event.payload;
     if (!chunk || !chunk.text) {
       return;
     }
-    const offset = appState.streamDurationMs;
-    const shifted = (chunk.words || []).map((w) => ({
-      ...w,
-      startMs: Number(w.startMs) + offset,
-      endMs: Number(w.endMs) + offset,
-    }));
-    appState.streamWords.push(...shifted);
-    appState.streamText = [appState.streamText, chunk.text]
-      .filter(Boolean)
-      .join(" ");
-    appState.streamDurationMs += Number(chunk.durationMs) || 0;
+    const incoming = chunk.words || [];
+    const lastEnd =
+      appState.streamWords.length > 0
+        ? Number(appState.streamWords[appState.streamWords.length - 1].endMs) || 0
+        : -1;
+    const fresh = [];
+    for (const w of incoming) {
+      const startMs = Number(w.startMs) || 0;
+      const endMs = Number(w.endMs) || 0;
+      if (startMs < lastEnd && endMs <= lastEnd) {
+        continue;
+      }
+      fresh.push({ ...w, startMs, endMs });
+    }
+    if (fresh.length === 0 && incoming.length > 0) {
+      return;
+    }
+    if (fresh.length > 0) {
+      appState.streamWords.push(...fresh);
+      appState.streamDurationMs = Math.max(
+        appState.streamDurationMs,
+        Number(fresh[fresh.length - 1].endMs) || 0
+      );
+      appState.streamText = appState.streamWords.reduce((acc, w) => {
+        if (!w.word) {
+          return acc;
+        }
+        return !acc || w.join ? `${acc}${w.word}` : `${acc} ${w.word}`;
+      }, "");
+    } else {
+      appState.streamText = [appState.streamText, chunk.text]
+        .filter(Boolean)
+        .join(" ");
+    }
     appState.lastTranscriptText = appState.streamText;
-    renderPlaygroundResult({
-      text: appState.streamText,
-      words: appState.streamWords,
-      durationMs: appState.streamDurationMs,
-    });
+    updatePlaygroundLiveWords(appState.streamWords);
+    updatePlaygroundLivePartial("", appState.streamRecording);
   });
 
   await refreshModelsAndStorage(false);

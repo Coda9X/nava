@@ -27,6 +27,7 @@ use typer::{CueKind, TyperState};
 
 pub struct AppState {
     pub quitting: AtomicBool,
+    pub floating_busy: AtomicBool,
     pub config: Mutex<AppConfig>,
     pub asr_engine: Mutex<AsrEngine>,
     pub stats: Mutex<AppStats>,
@@ -94,6 +95,7 @@ pub fn run() {
         )
         .manage(AppState {
             quitting: AtomicBool::new(false),
+            floating_busy: AtomicBool::new(false),
             config: Mutex::new(initial_config),
             asr_engine: Mutex::new(AsrEngine::default()),
             stats: Mutex::new(initial_stats),
@@ -112,6 +114,9 @@ pub fn run() {
             commands::floating_bar_ready,
             commands::apply_floating_config,
             commands::save_floating_position,
+            commands::snap_floating_to_edge,
+            commands::set_floating_dock_collapsed,
+            commands::download_silero_vad,
             commands::list_mic_devices,
             commands::toggle_mic_mute,
             commands::start_dictation,

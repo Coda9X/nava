@@ -27,6 +27,10 @@ pub struct FloatingBarConfig {
     pub size: String,
     #[serde(default = "default_floating_radius")]
     pub radius: String,
+    #[serde(default = "default_scale_percent")]
+    pub scale_percent: u32,
+    #[serde(default = "default_radius_px")]
+    pub radius_px: u32,
     #[serde(default = "default_true")]
     pub sound_enabled: bool,
     #[serde(default = "default_hotkey")]
@@ -49,6 +53,14 @@ fn default_floating_radius() -> String {
     "pill".to_string()
 }
 
+fn default_scale_percent() -> u32 {
+    100
+}
+
+fn default_radius_px() -> u32 {
+    24
+}
+
 fn default_hotkey() -> String {
     "CommandOrControl+Shift+Space".to_string()
 }
@@ -60,6 +72,8 @@ impl Default for FloatingBarConfig {
             mode: default_floating_mode(),
             size: default_floating_size(),
             radius: default_floating_radius(),
+            scale_percent: default_scale_percent(),
+            radius_px: default_radius_px(),
             sound_enabled: true,
             hotkey: default_hotkey(),
             x: None,
@@ -122,6 +136,8 @@ impl AppConfig {
         if self.floating_bar.hotkey.trim().is_empty() {
             self.floating_bar.hotkey = default_hotkey();
         }
+        self.floating_bar.scale_percent = self.floating_bar.scale_percent.clamp(70, 150);
+        self.floating_bar.radius_px = self.floating_bar.radius_px.clamp(0, 40);
         self
     }
 }
@@ -230,6 +246,8 @@ mod tests {
                 mode: "dock".to_string(),
                 size: "compact".to_string(),
                 radius: "rounded".to_string(),
+                scale_percent: 115,
+                radius_px: 16,
                 sound_enabled: false,
                 hotkey: "CommandOrControl+Shift+Space".to_string(),
                 x: Some(120),
@@ -247,5 +265,32 @@ mod tests {
         assert_eq!(invalid.normalized().theme, "dark");
 
         let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn clamps_scale_and_radius_bounds() {
+        let low = AppConfig {
+            floating_bar: FloatingBarConfig {
+                scale_percent: 10,
+                radius_px: 0,
+                ..FloatingBarConfig::default()
+            },
+            ..AppConfig::default()
+        }
+        .normalized();
+        assert_eq!(low.floating_bar.scale_percent, 70);
+        assert_eq!(low.floating_bar.radius_px, 0);
+
+        let high = AppConfig {
+            floating_bar: FloatingBarConfig {
+                scale_percent: 250,
+                radius_px: 99,
+                ..FloatingBarConfig::default()
+            },
+            ..AppConfig::default()
+        }
+        .normalized();
+        assert_eq!(high.floating_bar.scale_percent, 150);
+        assert_eq!(high.floating_bar.radius_px, 40);
     }
 }

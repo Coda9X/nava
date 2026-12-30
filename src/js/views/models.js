@@ -61,6 +61,10 @@ function remoteActionMarkup(model, progress) {
         ${renderIcon("upload")}
         <span>جایگزینی</span>
       </button>
+      <button class="btn btn-sm btn-primary" data-download-filename="${model.filename}" type="button">
+        ${renderIcon("download")}
+        <span>دانلود</span>
+      </button>
       <span class="badge ok">نصب‌شده</span>
     `;
   }
@@ -100,7 +104,7 @@ function remoteItemMarkup(model, progressMap) {
 
 export function renderModelsView(
   container,
-  { useSystemProxy, onRefreshRemote, onToggleProxy, onUploadFile }
+  { useSystemProxy, onRefreshRemote, onToggleProxy, onUploadFile, onDownloadVad }
 ) {
   container.innerHTML = `
     <div class="page-header">
@@ -124,6 +128,14 @@ export function renderModelsView(
       </div>
     </div>
 
+    <div class="vad-alert-banner hidden" id="modelsVadAlert">
+      <div class="vad-alert-text" id="modelsVadAlertText">فایل silero_vad.onnx نصب نیست یا آسیب‌دیده است.</div>
+      <button class="btn btn-sm btn-primary" id="modelsDownloadVadBtn" type="button">
+        ${renderIcon("download")}
+        <span>دانلود Silero VAD</span>
+      </button>
+    </div>
+
     <input class="hidden-file-input" id="modelFileInput" type="file" accept=".gz,.tzf,.onnx">
 
     <div class="card">
@@ -144,6 +156,7 @@ export function renderModelsView(
 
   container.querySelector("#btnToggleProxy").addEventListener("click", onToggleProxy);
   container.querySelector("#btnRefreshRemote").addEventListener("click", onRefreshRemote);
+  container.querySelector("#modelsDownloadVadBtn").addEventListener("click", onDownloadVad);
   container.querySelector("#btnManualUploadGlobal").addEventListener("click", () => {
     const fileInput = document.getElementById("modelFileInput");
     if (fileInput) {
@@ -190,8 +203,23 @@ export function updateRefreshButtonState(loading) {
 
 export function updateModelsView(models, checking = false) {
   const installedList = document.getElementById("installedModelsList");
+  const vadAlert = document.getElementById("modelsVadAlert");
+  const vadText = document.getElementById("modelsVadAlertText");
   if (!installedList) {
     return;
+  }
+  const vadModel = (models || []).find(
+    (model) => model.kind === "vad" || model.filename === "silero_vad.onnx"
+  );
+  if (vadAlert && vadText) {
+    const vadOk = vadModel && vadModel.installed && vadModel.status === "ok";
+    vadAlert.classList.toggle("hidden", Boolean(vadOk));
+    if (!vadOk) {
+      vadText.textContent =
+        vadModel && vadModel.installed && vadModel.status === "corrupt"
+          ? "فایل silero_vad.onnx آسیب‌دیده است. برای رفع مشکل دوباره دانلود کنید."
+          : "فایل silero_vad.onnx نصب نیست؛ برای تبدیل صوت و دیکته لازم است.";
+    }
   }
   const installed = (models || []).filter((model) => model.installed);
   if (installed.length > 0) {

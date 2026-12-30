@@ -9,7 +9,10 @@ async function invoke(cmd, args = {}) {
   return core.invoke(cmd, args);
 }
 
+const appRoot = document.getElementById("app");
+const dockHandle = document.getElementById("dockHandle");
 const barEl = document.getElementById("floatingBar");
+const barAlert = document.getElementById("barAlert");
 const dragHandle = document.getElementById("dragHandle");
 const btnRecord = document.getElementById("btnRecord");
 const pulseRing = document.getElementById("pulseRing");
@@ -27,11 +30,107 @@ const state = {
   recording: false,
   muted: false,
   locked: false,
+  mode: "free",
+  dockEdge: null,
+  dockCollapsed: false,
   selectedMic: null,
   selectedModel: "",
   mics: [],
   models: [],
+  alertTimer: null,
+  collapseTimer: null,
 };
+
+function showBarAlert(message) {
+  if (!barAlert) {
+    return;
+  }
+  const text = typeof message === "string" ? message.trim() : "خطای نامشخص در نوار شناور";
+  if (!text) {
+    return;
+  }
+  barAlert.textContent = text;
+  barAlert.title = text;
+  barAlert.classList.remove("hidden");
+  if (state.alertTimer) {
+    clearTimeout(state.alertTimer);
+  }
+  state.alertTimer = setTimeout(() => {
+    barAlert.classList.add("hidden");
+    state.alertTimer = null;
+  }, 4200);
+}
+
+if (barAlert) {
+  barAlert.addEventListener("click", () => {
+    barAlert.classList.add("hidden");
+    if (state.alertTimer) {
+      clearTimeout(state.alertTimer);
+      state.alertTimer = null;
+    }
+  });
+}
+
+function hasOpenMenu() {
+  return micMenu.classList.contains("open") || modelMenu.classList.contains("open");
+}
+
+function cancelDockCollapse() {
+  if (state.collapseTimer) {
+    clearTimeout(state.collapseTimer);
+    state.collapseTimer = null;
+  }
+}
+
+async function expandFromDock() {
+  cancelDockCollapse();
+  if (!state.dockCollapsed) {
+    return;
+  }
+  state.dockCollapsed = false;
+  appRoot.classList.remove("dock-collapsed");
+  dockHandle.classList.add("hidden");
+  barEl.classList.remove("hidden");
+  try {
+    const edge = await invoke("set_floating_dock_collapsed", {
+      collapsed: false,
+      edge: state.dockEdge,
+    });
+    if (edge) {
+      state.dockEdge = edge;
+    }
+  } catch (_err) {}
+}
+
+async function collapseToDock() {
+  if (state.mode !== "dock" || state.recording || hasOpenMenu() || state.dockCollapsed) {
+    return;
+  }
+  state.dockCollapsed = true;
+  closeAllMenus();
+  barEl.classList.add("hidden");
+  dockHandle.classList.remove("hidden");
+  appRoot.classList.add("dock-collapsed");
+  try {
+    const edge = await invoke("set_floating_dock_collapsed", {
+      collapsed: true,
+      edge: state.dockEdge,
+    });
+    if (edge) {
+      state.dockEdge = edge;
+    }
+  } catch (_err) {}
+}
+
+function scheduleDockCollapse() {
+  cancelDockCollapse();
+  if (state.mode !== "dock" || state.recording || hasOpenMenu()) {
+    return;
+  }
+  state.collapseTimer = setTimeout(() => {
+    collapseToDock();
+  }, 280);
+}
 
 function closeAllMenus() {
   micMenu.classList.remove("open");
@@ -52,9 +151,19 @@ function applyBarAppearance(config) {
   const theme = config?.theme === "light" ? "light" : "dark";
   document.documentElement.setAttribute("data-theme", theme);
   const fb = config?.floatingBar || {};
-  const size = fb.size || "medium";
-  const radius = fb.radius || "pill";
-  barEl.className = `floating-bar size-${size} radius-${radius}`;
+  const scalePercent = Math.max(70, Math.min(150, Number(fb.scalePercent ?? 100)));
+  const radiusPx = Math.max(0, Math.min(40, Number(fb.radiusPx ?? 24)));
+  const nextMode = fb.mode === "dock" ? "dock" : "free";
+  state.mode = nextMode;
+  document.documentElement.style.setProperty("--bar-scale", String(scalePercent / 100));
+  document.documentElement.style.setProperty("--bar-radius", `${radiusPx}px`);
+  if (nextMode !== "dock" && state.dockCollapsed) {
+    state.dockCollapsed = false;
+    appRoot.classList.remove("dock-collapsed");
+    dockHandle.classList.add("hidden");
+    barEl.classList.remove("hidden");
+    cancelDockCollapse();
+  }
 }
 
 function updateRecordUI(recording) {
@@ -167,12 +276,35 @@ dragHandle.addEventListener("mousedown", async (event) => {
   if (event.button !== 0) {
     return;
   }
+  cancelDockCollapse();
   try {
     const currentWin = windowApi?.getCurrentWindow?.();
     if (currentWin && typeof currentWin.startDragging === "function") {
       await currentWin.startDragging();
     }
+    if (state.mode === "dock") {
+      const edge = await invoke("snap_floating_to_edge");
+      if (edge) {
+        state.dockEdge = edge;
+      }
+    }
   } catch (_err) {}
+});
+
+dockHandle.addEventListener("mouseenter", () => {
+  expandFromDock();
+});
+
+dockHandle.addEventListener("click", () => {
+  expandFromDock();
+});
+
+appRoot.addEventListener("mouseenter", () => {
+  cancelDockCollapse();
+});
+
+appRoot.addEventListener("mouseleave", () => {
+  scheduleDockCollapse();
 });
 
 micTrigger.addEventListener("click", (event) => {
@@ -196,6 +328,7 @@ btnRecord.addEventListener("click", async () => {
       updateRecordUI(snap?.recording);
     } else {
       if (!state.selectedModel) {
+        showBarAlert("ابتدا یک مدل زبان از تب مدل‌ها نصب کنید.");
         return;
       }
       const snap = await invoke("start_dictation", {
@@ -204,8 +337,9 @@ btnRecord.addEventListener("click", async () => {
       });
       updateRecordUI(snap?.recording);
     }
-  } catch (_err) {
+  } catch (err) {
     updateRecordUI(false);
+    showBarAlert(typeof err === "string" ? err : "خطا در شروع دیکته.");
   }
 });
 
@@ -268,9 +402,19 @@ async function bootstrap() {
       }
     });
 
-    await eventApi.listen("dictation-alert", async () => {
+    await eventApi.listen("dictation-alert", async (event) => {
+      const message = typeof event.payload === "string" ? event.payload : "";
+      if (message) {
+        showBarAlert(message);
+      }
       const lockInfo = await invoke("get_target_lock");
       updateLockUI(lockInfo);
+    });
+
+    await eventApi.listen("floating-config-updated", (event) => {
+      if (event.payload) {
+        applyBarAppearance(event.payload);
+      }
     });
   }
 

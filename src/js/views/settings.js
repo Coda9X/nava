@@ -15,6 +15,8 @@ export function renderSettingsView(
     mode: "free",
     size: "medium",
     radius: "pill",
+    scalePercent: 100,
+    radiusPx: 24,
     soundEnabled: true,
     hotkey: "CommandOrControl+Shift+Space",
   };
@@ -93,25 +95,23 @@ export function renderSettingsView(
       </div>
       <div class="setting-row">
         <div>
-          <div class="row-title">اندازه نوار</div>
-          <div class="page-subtitle">تنظیم ابعاد ظاهری نوار شناور</div>
+          <div class="row-title">اندازه نوار (درصد)</div>
+          <div class="page-subtitle">مقیاس ظاهری نوار شناور (70 تا 150 درصد)</div>
         </div>
-        <select class="text-input select-input" id="fbSizeSelect" style="max-width:200px">
-          <option value="compact" ${fb.size === "compact" ? "selected" : ""}>کوچک (Compact)</option>
-          <option value="medium" ${fb.size === "medium" ? "selected" : ""}>متوسط (Medium)</option>
-          <option value="large" ${fb.size === "large" ? "selected" : ""}>بزرگ (Large)</option>
-        </select>
+        <div class="numeric-setting">
+          <input class="text-input ltr numeric-input" id="fbScaleInput" type="number" min="70" max="150" step="5" value="${fb.scalePercent ?? 100}">
+          <span class="numeric-unit">%</span>
+        </div>
       </div>
       <div class="setting-row">
         <div>
           <div class="row-title">میزان گردی گوشه‌ها</div>
-          <div class="page-subtitle">تنظیم شعاع گوشه‌های نوار شناور</div>
+          <div class="page-subtitle">شعاع گوشه‌های نوار شناور (0 تا 40 پیکسل)</div>
         </div>
-        <select class="text-input select-input" id="fbRadiusSelect" style="max-width:200px">
-          <option value="sharp" ${fb.radius === "sharp" ? "selected" : ""}>تیز</option>
-          <option value="rounded" ${fb.radius === "rounded" ? "selected" : ""}>گرد</option>
-          <option value="pill" ${fb.radius === "pill" ? "selected" : ""}>کپسولی</option>
-        </select>
+        <div class="numeric-setting">
+          <input class="text-input ltr numeric-input" id="fbRadiusInput" type="number" min="0" max="40" step="1" value="${fb.radiusPx ?? 24}">
+          <span class="numeric-unit">px</span>
+        </div>
       </div>
       <div class="setting-row">
         <div>
@@ -149,15 +149,33 @@ export function renderSettingsView(
     onFloatingChange({ mode: e.target.value });
   });
 
-  container.querySelector("#fbSizeSelect").addEventListener("change", (e) => {
-    floatingBar.size = e.target.value;
-    onFloatingChange({ size: e.target.value });
-  });
+  const clamp = (value, min, max, fallback) => {
+    const num = Number(value);
+    if (!Number.isFinite(num)) {
+      return fallback;
+    }
+    return Math.min(max, Math.max(min, Math.round(num)));
+  };
 
-  container.querySelector("#fbRadiusSelect").addEventListener("change", (e) => {
-    floatingBar.radius = e.target.value;
-    onFloatingChange({ radius: e.target.value });
-  });
+  const scaleInput = container.querySelector("#fbScaleInput");
+  const commitScale = () => {
+    const next = clamp(scaleInput.value, 70, 150, 100);
+    scaleInput.value = String(next);
+    floatingBar.scalePercent = next;
+    onFloatingChange({ scalePercent: next });
+  };
+  scaleInput.addEventListener("input", commitScale);
+  scaleInput.addEventListener("change", commitScale);
+
+  const radiusInput = container.querySelector("#fbRadiusInput");
+  const commitRadius = () => {
+    const next = clamp(radiusInput.value, 0, 40, 24);
+    radiusInput.value = String(next);
+    floatingBar.radiusPx = next;
+    onFloatingChange({ radiusPx: next });
+  };
+  radiusInput.addEventListener("input", commitRadius);
+  radiusInput.addEventListener("change", commitRadius);
 }
 
 export function updateSettingsThemeButton(theme) {
@@ -182,6 +200,8 @@ export function updateSettingsPaths({ modelsDir, version }) {
 export function updateFloatingSettingsUI(fb) {
   const enabledBtn = document.getElementById("fbToggleEnabled");
   const soundBtn = document.getElementById("fbToggleSound");
+  const scaleInput = document.getElementById("fbScaleInput");
+  const radiusInput = document.getElementById("fbRadiusInput");
   if (enabledBtn) {
     enabledBtn.classList.toggle("active", Boolean(fb.enabled));
     enabledBtn.textContent = fb.enabled ? "فعال" : "غیرفعال";
@@ -189,5 +209,11 @@ export function updateFloatingSettingsUI(fb) {
   if (soundBtn) {
     soundBtn.classList.toggle("active", Boolean(fb.soundEnabled));
     soundBtn.textContent = fb.soundEnabled ? "روشن" : "خاموش";
+  }
+  if (scaleInput && document.activeElement !== scaleInput && fb.scalePercent != null) {
+    scaleInput.value = String(fb.scalePercent);
+  }
+  if (radiusInput && document.activeElement !== radiusInput && fb.radiusPx != null) {
+    radiusInput.value = String(fb.radiusPx);
   }
 }

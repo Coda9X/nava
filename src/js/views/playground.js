@@ -18,7 +18,7 @@ function fileBaseName(filePath) {
 
 export function renderPlaygroundView(
   container,
-  { onSelectFile, onTranscribe, onCopyText, onToggleStream }
+  { onSelectFile, onTranscribe, onCopyText, onClearLive, onToggleStream, onDownloadVad }
 ) {
   container.innerHTML = `
     <div class="page-header">
@@ -30,6 +30,14 @@ export function renderPlaygroundView(
         <button class="btn btn-toggle active" id="modeFileBtn" type="button">فایل صوتی</button>
         <button class="btn btn-toggle" id="modeStreamBtn" type="button">میکروفون زنده</button>
       </div>
+    </div>
+
+    <div class="vad-alert-banner hidden" id="playgroundVadAlert">
+      <div class="vad-alert-text" id="playgroundVadAlertText">فایل silero_vad.onnx نصب نیست یا آسیب‌دیده است.</div>
+      <button class="btn btn-sm btn-primary" id="playgroundDownloadVadBtn" type="button">
+        ${renderIcon("download")}
+        <span>دانلود Silero VAD</span>
+      </button>
     </div>
 
     <div class="card playground-controls" id="playgroundFileControls">
@@ -54,6 +62,14 @@ export function renderPlaygroundView(
           ${renderIcon("playground")}
           <span>تبدیل به متن</span>
         </button>
+      </div>
+
+      <div class="playground-option-row">
+        <label class="checkbox-label" for="playgroundBypassCheckbox">
+          <input type="checkbox" id="playgroundBypassCheckbox">
+          <span>ارسال مستقیم به tinyasr (بدون تبدیل فایل)</span>
+        </label>
+        <span class="page-subtitle">در حالت مستقیم، فقط فایل WAV 16kHz مونو بدون resample خوانده می‌شود.</span>
       </div>
     </div>
 
@@ -86,6 +102,31 @@ export function renderPlaygroundView(
       </div>
     </div>
 
+    <div class="card hidden" id="playgroundLiveCard">
+      <div class="section-title">
+        <span>خروجی زنده (Live Transcription)</span>
+        <div class="toolbar-group">
+          <span class="version-badge" id="liveWordCountBadge">0 کلمه</span>
+          <button class="btn btn-sm" id="btnCopyLiveTranscript" type="button">
+            ${renderIcon("copy")}
+            <span>کپی متن</span>
+          </button>
+          <button class="btn btn-sm" id="btnClearLiveTranscript" type="button">
+            <span>پاک‌کردن</span>
+          </button>
+        </div>
+      </div>
+      <div class="live-error-banner hidden" id="playgroundLiveError"></div>
+      <div class="live-partial-box" id="playgroundLivePartial">در حال انتظار برای شروع صحبت...</div>
+      <div class="section-title timestamp-heading">
+        <span>کلمات نهایی‌شده و زمان‌بندی</span>
+        <span class="timing-inspector" id="liveTimingInspector">روی یک کلمه کلیک کنید</span>
+      </div>
+      <div class="words-grid live-words-scroll" id="playgroundLiveWords">
+        <p class="page-subtitle">هنوز کلمه‌ای نهایی نشده است.</p>
+      </div>
+    </div>
+
     <div class="card" id="playgroundOutputCard"></div>
   `;
 
@@ -94,13 +135,17 @@ export function renderPlaygroundView(
   const fileControls = container.querySelector("#playgroundFileControls");
   const streamControls = container.querySelector("#playgroundStreamControls");
   const levelCard = container.querySelector("#playgroundLevelCard");
+  const liveCard = container.querySelector("#playgroundLiveCard");
+  const outputCard = container.querySelector("#playgroundOutputCard");
 
   modeFileBtn.addEventListener("click", () => {
     modeFileBtn.classList.add("active");
     modeStreamBtn.classList.remove("active");
     fileControls.classList.remove("hidden");
+    outputCard.classList.remove("hidden");
     streamControls.classList.add("hidden");
     levelCard.classList.add("hidden");
+    liveCard.classList.add("hidden");
   });
 
   modeStreamBtn.addEventListener("click", () => {
@@ -108,13 +153,23 @@ export function renderPlaygroundView(
     modeFileBtn.classList.remove("active");
     streamControls.classList.remove("hidden");
     levelCard.classList.remove("hidden");
+    liveCard.classList.remove("hidden");
     fileControls.classList.add("hidden");
+    outputCard.classList.add("hidden");
   });
+
+  container.querySelector("#playgroundDownloadVadBtn").addEventListener("click", onDownloadVad);
+  container.querySelector("#btnCopyLiveTranscript").addEventListener("click", onCopyText);
+  container.querySelector("#btnClearLiveTranscript").addEventListener("click", onClearLive);
 
   container.querySelector("#btnPickAudio").addEventListener("click", onSelectFile);
   container.querySelector("#btnTranscribe").addEventListener("click", () => {
     const select = container.querySelector("#playgroundModelSelect");
-    onTranscribe(select ? select.value : "");
+    const bypassCheckbox = container.querySelector("#playgroundBypassCheckbox");
+    onTranscribe({
+      language: select ? select.value : "",
+      bypassConversion: Boolean(bypassCheckbox && bypassCheckbox.checked),
+    });
   });
   container.querySelector("#btnStreamToggle").addEventListener("click", () => {
     const modelSel = container.querySelector("#playgroundStreamModelSelect");
@@ -213,6 +268,103 @@ export function updatePlaygroundStreamState(recording) {
   }
 }
 
+export function updatePlaygroundVadStatus(models) {
+  const vadAlert = document.getElementById("playgroundVadAlert");
+  const vadText = document.getElementById("playgroundVadAlertText");
+  if (!vadAlert || !vadText) {
+    return;
+  }
+  const vadModel = (models || []).find(
+    (model) => model.kind === "vad" || model.filename === "silero_vad.onnx"
+  );
+  const vadOk = vadModel && vadModel.installed && vadModel.status === "ok";
+  vadAlert.classList.toggle("hidden", Boolean(vadOk));
+  if (!vadOk) {
+    vadText.textContent =
+      vadModel && vadModel.installed && vadModel.status === "corrupt"
+        ? "فایل silero_vad.onnx آسیب‌دیده است. برای رفع مشکل دوباره دانلود کنید."
+        : "فایل silero_vad.onnx نصب نیست؛ برای تبدیل صوت و دیکته لازم است.";
+  }
+}
+
+export function setPlaygroundLiveError(message) {
+  const el = document.getElementById("playgroundLiveError");
+  if (!el) {
+    return;
+  }
+  if (!message) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  el.textContent = message;
+  el.classList.remove("hidden");
+}
+
+export function updatePlaygroundLivePartial(text, recording) {
+  const el = document.getElementById("playgroundLivePartial");
+  if (!el) {
+    return;
+  }
+  const clean = (text || "").trim();
+  if (clean) {
+    el.textContent = clean;
+    el.classList.add("has-text");
+    el.scrollTop = el.scrollHeight;
+  } else {
+    el.classList.remove("has-text");
+    el.textContent = recording
+      ? "در حال شنیدن... صحبت کنید"
+      : "در حال انتظار برای شروع صحبت...";
+  }
+}
+
+export function updatePlaygroundLiveWords(words) {
+  const grid = document.getElementById("playgroundLiveWords");
+  const countBadge = document.getElementById("liveWordCountBadge");
+  const inspector = document.getElementById("liveTimingInspector");
+  const list = words || [];
+  if (countBadge) {
+    countBadge.textContent = `${list.length} کلمه`;
+  }
+  if (!grid) {
+    return;
+  }
+  if (list.length === 0) {
+    grid.innerHTML = '<p class="page-subtitle">هنوز کلمه‌ای نهایی نشده است.</p>';
+    return;
+  }
+  grid.innerHTML = list
+    .map(
+      (w, index) => `
+        <button
+          class="word-chip"
+          type="button"
+          data-live-word-index="${index}"
+          data-start-ms="${w.startMs}"
+          data-end-ms="${w.endMs}"
+        >
+          <span class="word-text">${w.word}</span>
+          <span class="word-time">${w.startMs}–${w.endMs} ms</span>
+        </button>
+      `
+    )
+    .join("");
+  grid.scrollTop = grid.scrollHeight;
+  grid.querySelectorAll(".word-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      grid.querySelectorAll(".word-chip").forEach((c) => c.classList.remove("active"));
+      chip.classList.add("active");
+      const startMs = chip.dataset.startMs;
+      const endMs = chip.dataset.endMs;
+      const wordText = chip.querySelector(".word-text")?.textContent || "";
+      if (inspector) {
+        inspector.textContent = `${wordText}: ${startMs} ms – ${endMs} ms`;
+      }
+    });
+  });
+}
+
 export function updatePlaygroundMicLevel(level) {
   const levelBar = document.getElementById("playgroundLevelBar");
   if (levelBar) {
@@ -262,7 +414,7 @@ export function renderPlaygroundEmpty(hasModels) {
   `;
 }
 
-export function renderPlaygroundLoading() {
+export function renderPlaygroundLoading(stageMessage = "آماده‌سازی پردازش فایل صوتی...") {
   const card = document.getElementById("playgroundOutputCard");
   const transcribeBtn = document.getElementById("btnTranscribe");
   if (transcribeBtn) {
@@ -279,9 +431,35 @@ export function renderPlaygroundLoading() {
           ${renderIcon("refresh", "icon-lg")}
         </div>
         <h3>در حال تبدیل صوت به متن...</h3>
-        <p class="page-subtitle">دیکود فایل، تبدیل به 16kHz مونو و اجرای مدل محلی TinyASR</p>
+        <p class="page-subtitle" id="playgroundLoadingStageText">${stageMessage}</p>
+        <div class="loading-stage-wrap hidden" id="playgroundLoadingProgressWrap">
+          <div class="progress-bar">
+            <div class="progress-fill" id="playgroundLoadingProgressBar" style="width: 0%"></div>
+          </div>
+          <span class="download-status" id="playgroundLoadingProgressPct">0%</span>
+        </div>
       </div>
     `;
+  }
+}
+
+export function updatePlaygroundLoadingStage({ stage, message, percent } = {}) {
+  const textEl = document.getElementById("playgroundLoadingStageText");
+  const wrapEl = document.getElementById("playgroundLoadingProgressWrap");
+  const barEl = document.getElementById("playgroundLoadingProgressBar");
+  const pctEl = document.getElementById("playgroundLoadingProgressPct");
+  if (textEl && message) {
+    textEl.textContent = message;
+  }
+  if (wrapEl && barEl && pctEl) {
+    if (typeof percent === "number" && stage === "transcribing") {
+      const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+      wrapEl.classList.remove("hidden");
+      barEl.style.width = `${Math.max(4, clamped)}%`;
+      pctEl.textContent = `${clamped}%`;
+    } else if (stage === "done") {
+      wrapEl.classList.add("hidden");
+    }
   }
 }
 

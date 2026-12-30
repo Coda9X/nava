@@ -1,5 +1,8 @@
-use crate::asr_engine::resolve_model_for_language;
-use crate::audio_decoder::{resample_to_16k, TARGET_SAMPLE_RATE};
+use crate::asr_engine::{
+    join_words, resolve_model_for_language, verify_asr_file, verify_vad_file, TranscriptionResult,
+    WordTimestamp,
+};
+use crate::audio_decoder::{StreamingResampler, TARGET_SAMPLE_RATE};
 use crate::config;
 use crate::stats;
 use crate::typer::{self, CueKind, InsertOutcome};
@@ -16,7 +19,16 @@ use tauri::{AppHandle, Emitter, Manager};
 pub const AUDIO_LEVEL_EVENT: &str = "floating-audio-level";
 pub const DICTATION_STATE_EVENT: &str = "dictation-state";
 pub const DICTATION_ALERT_EVENT: &str = "dictation-alert";
+pub const PLAYGROUND_PARTIAL_EVENT: &str = "playground-partial";
 pub const PLAYGROUND_TRANSCRIPT_EVENT: &str = "playground-transcript";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartialTranscriptPayload {
+    pub text: String,
+    pub open: String,
+    pub tail: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,11 +46,17 @@ pub struct DictationStateSnapshot {
     pub device_name: Option<String>,
 }
 
+enum MicMsg {
+    Audio(Vec<f32>),
+    Stop,
+}
+
 #[derive(Default)]
 pub struct MicController {
     recording: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
     stop_flag: Option<Arc<AtomicBool>>,
+    stop_tx: Option<mpsc::Sender<MicMsg>>,
     language: String,
     device_name: Option<String>,
 }
@@ -67,6 +85,9 @@ impl MicController {
     pub fn stop(&mut self) {
         if let Some(flag) = self.stop_flag.take() {
             flag.store(true, Ordering::SeqCst);
+        }
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(MicMsg::Stop);
         }
         self.recording.store(false, Ordering::SeqCst);
     }
@@ -121,7 +142,7 @@ fn compute_rms(samples: &[f32]) -> f32 {
 }
 
 fn push_mono_chunk(
-    tx: &mpsc::Sender<Vec<f32>>,
+    tx: &mpsc::Sender<MicMsg>,
     interleaved: &[f32],
     channels: usize,
     muted: bool,
@@ -129,9 +150,10 @@ fn push_mono_chunk(
     if channels == 0 || interleaved.is_empty() {
         return;
     }
-    let mut mono = Vec::with_capacity(interleaved.len() / channels);
+    let frames = interleaved.len() / channels;
+    let mut mono = Vec::with_capacity(frames);
     if muted {
-        mono.resize(interleaved.len() / channels, 0.0);
+        mono.resize(frames, 0.0);
     } else {
         let inv = 1.0f32 / channels as f32;
         for frame in interleaved.chunks_exact(channels) {
@@ -139,7 +161,106 @@ fn push_mono_chunk(
             mono.push(sum * inv);
         }
     }
-    let _ = tx.send(mono);
+    let _ = tx.send(MicMsg::Audio(mono));
+}
+
+fn convert_words(words: Vec<tinyasr::Word>) -> Vec<WordTimestamp> {
+    words
+        .into_iter()
+        .map(|w| WordTimestamp {
+            word: w.text,
+            start_ms: (w.start.max(0.0) * 1000.0).round() as u64,
+            end_ms: (w.end.max(0.0) * 1000.0).round() as u64,
+            join: w.join,
+        })
+        .collect()
+}
+
+fn handle_session_events(
+    app: &AppHandle,
+    events: Vec<tinyasr::Event>,
+    language: &str,
+    type_output: bool,
+    total_words: &mut u64,
+    last_target: &mut String,
+) {
+    for event in events {
+        match event {
+            tinyasr::Event::Partial { open, tail } => {
+                let open_words = convert_words(open);
+                let tail_words = convert_words(tail);
+                let open_text = join_words(&open_words);
+                let tail_text = join_words(&tail_words);
+                let text = [open_text.as_str(), tail_text.as_str()]
+                    .iter()
+                    .filter(|s| !s.trim().is_empty())
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let _ = app.emit(
+                    PLAYGROUND_PARTIAL_EVENT,
+                    PartialTranscriptPayload {
+                        text,
+                        open: open_text,
+                        tail: tail_text,
+                    },
+                );
+            }
+            tinyasr::Event::Commit(committed) => {
+                let words = convert_words(committed);
+                let text = join_words(&words);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let duration_ms = words.last().map(|w| w.end_ms).unwrap_or(0);
+                let payload = TranscriptionResult {
+                    language: language.to_string(),
+                    text: text.clone(),
+                    words,
+                    duration_ms,
+                };
+                let _ = app.emit(PLAYGROUND_TRANSCRIPT_EVENT, &payload);
+                let _ = app.emit(
+                    PLAYGROUND_PARTIAL_EVENT,
+                    PartialTranscriptPayload {
+                        text: String::new(),
+                        open: String::new(),
+                        tail: String::new(),
+                    },
+                );
+                if type_output {
+                    let state = app.state::<AppState>();
+                    let locked = state.typer.lock().ok().and_then(|t| t.locked());
+                    match typer::insert_unicode_text(&text, locked) {
+                        Ok(InsertOutcome::Inserted { target_title }) => {
+                            *total_words = total_words.saturating_add(payload.words.len() as u64);
+                            if !target_title.is_empty() {
+                                *last_target = target_title;
+                            }
+                        }
+                        Ok(InsertOutcome::LockedWindowClosed) => {
+                            if let Ok(mut t) = state.typer.lock() {
+                                t.unlock();
+                            }
+                            let _ = app.emit(
+                                DICTATION_ALERT_EVENT,
+                                "پنجره قفل‌شده بسته شده است؛ قفل لغو شد.",
+                            );
+                        }
+                        Err(err) => {
+                            let _ = app.emit(DICTATION_ALERT_EVENT, err);
+                        }
+                    }
+                } else {
+                    *total_words = total_words.saturating_add(payload.words.len() as u64);
+                    if last_target.is_empty() {
+                        *last_target = "Nava Playground".to_string();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 pub fn start_dictation_loop(
@@ -155,18 +276,24 @@ pub fn start_dictation_loop(
     }
 
     let models_dir = config::models_dir();
-    let asr_path = resolve_model_for_language(&models_dir, &language)?;
+    let asr_path = resolve_model_for_language(&models_dir, &language)
+        .map_err(|_| format!("مدل زبان «{language}» نصب نیست. ابتدا از تب مدل‌ها آن را دانلود کنید."))?;
+    verify_asr_file(&asr_path)?;
     let vad_path = models_dir.join("silero_vad.onnx");
-    let device = find_input_device(device_name.as_deref())?;
+    verify_vad_file(&vad_path)?;
+
+    let device = find_input_device(device_name.as_deref())
+        .map_err(|_| "هیچ میکروفون فعالی پیدا نشد.".to_string())?;
     let default_cfg = device
         .default_input_config()
-        .map_err(|err| format!("Failed to read microphone config: {err}"))?;
+        .map_err(|err| format!("خطا در خواندن تنظیمات میکروفون: {err}"))?;
 
     let sample_rate = default_cfg.sample_rate().0;
     let channels = default_cfg.channels() as usize;
     let sample_format = default_cfg.sample_format();
     let stream_config: cpal::StreamConfig = default_cfg.into();
 
+    let (tx, rx) = mpsc::channel::<MicMsg>();
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop_clone = stop_flag.clone();
     let recording_flag = controller.recording.clone();
@@ -175,6 +302,7 @@ pub fn start_dictation_loop(
 
     recording_flag.store(true, Ordering::SeqCst);
     controller.stop_flag = Some(stop_flag);
+    controller.stop_tx = Some(tx.clone());
     controller.language = language.clone();
     controller.device_name = device_name.clone();
 
@@ -183,7 +311,50 @@ pub fn start_dictation_loop(
     let _ = app.emit(DICTATION_STATE_EVENT, &snapshot);
 
     thread::spawn(move || {
-        let (tx, rx) = mpsc::channel::<Vec<f32>>();
+        let models = {
+            let state = app.state::<AppState>();
+            let load_res = state
+                .asr_engine
+                .lock()
+                .map_err(|err| err.to_string())
+                .and_then(|mut engine| engine.load_models_arc(&asr_path, &vad_path));
+            match load_res {
+                Ok(m) => m,
+                Err(err) => {
+                    recording_flag.store(false, Ordering::SeqCst);
+                    let _ = app.emit(DICTATION_ALERT_EVENT, err);
+                    let _ = app.emit(
+                        DICTATION_STATE_EVENT,
+                        DictationStateSnapshot {
+                            recording: false,
+                            muted: muted_flag.load(Ordering::SeqCst),
+                            language,
+                            device_name,
+                        },
+                    );
+                    return;
+                }
+            }
+        };
+
+        let mut resampler = match StreamingResampler::new(sample_rate) {
+            Ok(r) => r,
+            Err(err) => {
+                recording_flag.store(false, Ordering::SeqCst);
+                let _ = app.emit(DICTATION_ALERT_EVENT, err);
+                let _ = app.emit(
+                    DICTATION_STATE_EVENT,
+                    DictationStateSnapshot {
+                        recording: false,
+                        muted: muted_flag.load(Ordering::SeqCst),
+                        language,
+                        device_name,
+                    },
+                );
+                return;
+            }
+        };
+
         let stream_result = match sample_format {
             SampleFormat::F32 => {
                 let tx_cb = tx.clone();
@@ -203,9 +374,21 @@ pub fn start_dictation_loop(
                 device.build_input_stream(
                     &stream_config,
                     move |data: &[i16], _| {
-                        let converted: Vec<f32> =
-                            data.iter().map(|s| *s as f32 / 32768.0).collect();
-                        push_mono_chunk(&tx_cb, &converted, channels, muted.load(Ordering::Relaxed));
+                        if channels == 0 || data.is_empty() {
+                            return;
+                        }
+                        let frames = data.len() / channels;
+                        let mut mono = Vec::with_capacity(frames);
+                        if muted.load(Ordering::Relaxed) {
+                            mono.resize(frames, 0.0);
+                        } else {
+                            let inv = 1.0f32 / (channels as f32 * 32768.0);
+                            for frame in data.chunks_exact(channels) {
+                                let sum: f32 = frame.iter().map(|s| *s as f32).sum();
+                                mono.push(sum * inv);
+                            }
+                        }
+                        let _ = tx_cb.send(MicMsg::Audio(mono));
                     },
                     |_| {},
                     None,
@@ -217,11 +400,21 @@ pub fn start_dictation_loop(
                 device.build_input_stream(
                     &stream_config,
                     move |data: &[u16], _| {
-                        let converted: Vec<f32> = data
-                            .iter()
-                            .map(|s| (*s as f32 - 32768.0) / 32768.0)
-                            .collect();
-                        push_mono_chunk(&tx_cb, &converted, channels, muted.load(Ordering::Relaxed));
+                        if channels == 0 || data.is_empty() {
+                            return;
+                        }
+                        let frames = data.len() / channels;
+                        let mut mono = Vec::with_capacity(frames);
+                        if muted.load(Ordering::Relaxed) {
+                            mono.resize(frames, 0.0);
+                        } else {
+                            let inv = 1.0f32 / (channels as f32 * 32768.0);
+                            for frame in data.chunks_exact(channels) {
+                                let sum: f32 = frame.iter().map(|s| *s as f32 - 32768.0).sum();
+                                mono.push(sum * inv);
+                            }
+                        }
+                        let _ = tx_cb.send(MicMsg::Audio(mono));
                     },
                     |_| {},
                     None,
@@ -229,108 +422,123 @@ pub fn start_dictation_loop(
             }
             _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
         };
+        drop(tx);
 
         let stream = match stream_result {
             Ok(s) => s,
             Err(err) => {
                 recording_flag.store(false, Ordering::SeqCst);
-                let _ = app.emit(DICTATION_ALERT_EVENT, format!("Microphone error: {err}"));
+                let _ = app.emit(DICTATION_ALERT_EVENT, format!("خطای میکروفون: {err}"));
+                let _ = app.emit(
+                    DICTATION_STATE_EVENT,
+                    DictationStateSnapshot {
+                        recording: false,
+                        muted: muted_flag.load(Ordering::SeqCst),
+                        language,
+                        device_name,
+                    },
+                );
                 return;
             }
         };
 
         if let Err(err) = stream.play() {
             recording_flag.store(false, Ordering::SeqCst);
-            let _ = app.emit(DICTATION_ALERT_EVENT, format!("Microphone error: {err}"));
+            let _ = app.emit(DICTATION_ALERT_EVENT, format!("خطا در شروع ضبط میکروفون: {err}"));
+            let _ = app.emit(
+                DICTATION_STATE_EVENT,
+                DictationStateSnapshot {
+                    recording: false,
+                    muted: muted_flag.load(Ordering::SeqCst),
+                    language,
+                    device_name,
+                },
+            );
             return;
         }
 
+        let lang_norm = language.trim().to_lowercase();
+        let langs = [lang_norm.as_str()];
+        let session_opts = tinyasr::Options {
+            beam: 2,
+            low_cpu: false,
+            ..Default::default()
+        };
+        let mut session = tinyasr::Session::new(&models, &langs, session_opts);
+
         let started_at = Instant::now();
         let mut last_level_emit = Instant::now();
-        let mut raw_accumulator: Vec<f32> = Vec::new();
+        let mut samples_16k_buf: Vec<f32> = Vec::with_capacity(4096);
         let mut total_words = 0u64;
         let mut last_target = String::new();
-        let process_batch_size = (sample_rate as usize / 2).max(4000);
+        const PUSH_FRAME_SAMPLES: usize = 1280;
 
         while !stop_clone.load(Ordering::SeqCst) {
-            match rx.recv_timeout(Duration::from_millis(80)) {
-                Ok(chunk) => {
+            match rx.recv() {
+                Ok(MicMsg::Audio(chunk)) => {
                     let level = if muted_flag.load(Ordering::Relaxed) {
                         0.0
                     } else {
                         compute_rms(&chunk)
                     };
-                    if last_level_emit.elapsed() >= Duration::from_millis(80) {
+                    if last_level_emit.elapsed() >= Duration::from_millis(60) {
                         let _ = app.emit(AUDIO_LEVEL_EVENT, level);
                         last_level_emit = Instant::now();
                     }
-                    raw_accumulator.extend_from_slice(&chunk);
-                    if raw_accumulator.len() >= process_batch_size {
-                        let batch = std::mem::take(&mut raw_accumulator);
-                        if let Ok(samples_16k) = resample_to_16k(batch, sample_rate) {
-                            let state = app.state::<AppState>();
-                            let transcript = {
-                                if let Ok(mut engine) = state.asr_engine.lock() {
-                                    engine
-                                        .transcribe_samples(
-                                            &asr_path,
-                                            &vad_path,
-                                            &language,
-                                            &samples_16k,
-                                        )
-                                        .ok()
-                                } else {
-                                    None
-                                }
-                            };
-                            if let Some(res) = transcript {
-                                if !res.text.trim().is_empty() {
-                                    let _ = app.emit(PLAYGROUND_TRANSCRIPT_EVENT, &res);
-                                    if type_output {
-                                        let locked = state
-                                            .typer
-                                            .lock()
-                                            .ok()
-                                            .and_then(|t| t.locked());
-                                        match typer::insert_unicode_text(&res.text, locked) {
-                                            Ok(InsertOutcome::Inserted { target_title }) => {
-                                                total_words = total_words
-                                                    .saturating_add(res.words.len() as u64);
-                                                if !target_title.is_empty() {
-                                                    last_target = target_title;
-                                                }
-                                            }
-                                            Ok(InsertOutcome::LockedWindowClosed) => {
-                                                if let Ok(mut t) = state.typer.lock() {
-                                                    t.unlock();
-                                                }
-                                                let _ = app.emit(
-                                                    DICTATION_ALERT_EVENT,
-                                                    "پنجره قفل‌شده بسته شده است؛ قفل لغو شد.",
-                                                );
-                                            }
-                                            Err(err) => {
-                                                let _ = app.emit(DICTATION_ALERT_EVENT, err);
-                                            }
-                                        }
-                                    } else {
-                                        total_words =
-                                            total_words.saturating_add(res.words.len() as u64);
-                                        if last_target.is_empty() {
-                                            last_target = "Nava Playground".to_string();
-                                        }
-                                    }
-                                }
-                            }
+                    if resampler.push_into(&chunk, &mut samples_16k_buf).is_ok() {
+                        while samples_16k_buf.len() >= PUSH_FRAME_SAMPLES {
+                            let events = session.push(&samples_16k_buf[..PUSH_FRAME_SAMPLES]);
+                            samples_16k_buf.drain(..PUSH_FRAME_SAMPLES);
+                            handle_session_events(
+                                &app,
+                                events,
+                                &lang_norm,
+                                type_output,
+                                &mut total_words,
+                                &mut last_target,
+                            );
                         }
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Ok(MicMsg::Stop) | Err(_) => break,
             }
         }
 
         drop(stream);
+
+        let _ = resampler.flush_into(&mut samples_16k_buf);
+        if !samples_16k_buf.is_empty() {
+            let events = session.push(&samples_16k_buf);
+            samples_16k_buf.clear();
+            handle_session_events(
+                &app,
+                events,
+                &lang_norm,
+                type_output,
+                &mut total_words,
+                &mut last_target,
+            );
+        }
+
+        let finish_events = session.finish();
+        handle_session_events(
+            &app,
+            finish_events,
+            &lang_norm,
+            type_output,
+            &mut total_words,
+            &mut last_target,
+        );
+
+        let _ = app.emit(
+            PLAYGROUND_PARTIAL_EVENT,
+            PartialTranscriptPayload {
+                text: String::new(),
+                open: String::new(),
+                tail: String::new(),
+            },
+        );
+
         let duration_ms = started_at.elapsed().as_millis() as u64;
         let _ = app.emit(AUDIO_LEVEL_EVENT, 0.0f32);
         recording_flag.store(false, Ordering::SeqCst);
@@ -347,7 +555,7 @@ pub fn start_dictation_loop(
                     &mut stats_guard,
                     total_words,
                     duration_ms,
-                    &language,
+                    &lang_norm,
                     target_opt,
                 );
                 let _ = stats::save_stats(&stats_guard);

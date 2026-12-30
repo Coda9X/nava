@@ -2,9 +2,9 @@ use crate::audio_decoder::TARGET_SAMPLE_RATE;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const MIN_MODEL_BYTES: u64 = 1024;
-const PUSH_CHUNK_SAMPLES: usize = 16_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -26,7 +26,7 @@ pub struct TranscriptionResult {
 
 struct CachedModel {
     asr_path: PathBuf,
-    models: tinyasr::Models,
+    models: Arc<tinyasr::Models>,
 }
 
 #[derive(Default)]
@@ -34,37 +34,44 @@ pub struct AsrEngine {
     cached: Option<CachedModel>,
 }
 
-pub fn verify_model_files(asr_path: &Path, vad_path: &Path) -> Result<(), String> {
+pub fn verify_asr_file(asr_path: &Path) -> Result<(), String> {
     if !asr_path.exists() {
-        return Err(format!("ASR model not found: {}", asr_path.display()));
+        return Err(format!("مدل زبان یافت نشد: {}", asr_path.display()));
     }
-    if !vad_path.exists() {
-        return Err(format!(
-            "Silero VAD model not found: {}",
-            vad_path.display()
-        ));
-    }
-
     let asr_len = fs::metadata(asr_path)
-        .map_err(|err| format!("Unable to read ASR model metadata: {err}"))?
+        .map_err(|err| format!("خطا در خواندن اطلاعات مدل زبان: {err}"))?
         .len();
     if asr_len < MIN_MODEL_BYTES {
         return Err(format!(
-            "ASR model file looks invalid or incomplete: {}",
+            "فایل مدل زبان ناقص یا آسیب‌دیده است: {}",
             asr_path.display()
         ));
     }
+    Ok(())
+}
 
+pub fn verify_vad_file(vad_path: &Path) -> Result<(), String> {
+    if !vad_path.exists() {
+        return Err(
+            "فایل silero_vad.onnx یافت نشد. لطفاً از دکمه «دانلود Silero VAD» استفاده کنید."
+                .to_string(),
+        );
+    }
     let vad_len = fs::metadata(vad_path)
-        .map_err(|err| format!("Unable to read VAD model metadata: {err}"))?
+        .map_err(|err| format!("خطا در خواندن اطلاعات silero_vad.onnx: {err}"))?
         .len();
     if vad_len < MIN_MODEL_BYTES {
-        return Err(format!(
-            "Silero VAD model file looks invalid or incomplete: {}",
-            vad_path.display()
-        ));
+        return Err(
+            "فایل silero_vad.onnx ناقص یا آسیب‌دیده است. لطفاً دوباره آن را دانلود کنید."
+                .to_string(),
+        );
     }
+    Ok(())
+}
 
+pub fn verify_model_files(asr_path: &Path, vad_path: &Path) -> Result<(), String> {
+    verify_asr_file(asr_path)?;
+    verify_vad_file(vad_path)?;
     Ok(())
 }
 
@@ -124,8 +131,68 @@ pub fn join_words(words: &[WordTimestamp]) -> String {
     text
 }
 
+fn recommended_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(2, 4)
+}
+
+pub fn transcribe_file_samples<F>(
+    models: Arc<tinyasr::Models>,
+    language: &str,
+    samples_16k: &[f32],
+    mut on_progress: F,
+) -> TranscriptionResult
+where
+    F: FnMut(u32),
+{
+    let lang = language.trim().to_lowercase();
+    let langs = [lang.as_str()];
+    let mut transcription =
+        tinyasr::Transcription::new(&models, samples_16k, &langs, tinyasr::DEFAULT_BEAM);
+    let total_dur = transcription.duration().max(0.001);
+    let mut words = Vec::new();
+    on_progress(5);
+
+    while let Some(committed) = transcription.next() {
+        for w in committed {
+            words.push(WordTimestamp {
+                word: w.text,
+                start_ms: (w.start.max(0.0) * 1000.0).round() as u64,
+                end_ms: (w.end.max(0.0) * 1000.0).round() as u64,
+                join: w.join,
+            });
+        }
+        let pct = ((transcription.position() / total_dur) * 100.0)
+            .clamp(5.0, 99.0)
+            .round() as u32;
+        on_progress(pct);
+    }
+
+    on_progress(100);
+    let duration_ms =
+        ((samples_16k.len() as f64 / TARGET_SAMPLE_RATE as f64) * 1000.0).round() as u64;
+    let text = join_words(&words);
+
+    TranscriptionResult {
+        language: lang,
+        text,
+        words,
+        duration_ms,
+    }
+}
+
 impl AsrEngine {
-    fn ensure_loaded(&mut self, asr_path: &Path, vad_path: &Path) -> Result<&tinyasr::Models, String> {
+    pub fn clear_cache(&mut self) {
+        self.cached = None;
+    }
+
+    pub fn load_models_arc(
+        &mut self,
+        asr_path: &Path,
+        vad_path: &Path,
+    ) -> Result<Arc<tinyasr::Models>, String> {
         let needs_reload = self
             .cached
             .as_ref()
@@ -135,22 +202,25 @@ impl AsrEngine {
         if needs_reload {
             verify_model_files(asr_path, vad_path)?;
             let asr_bytes =
-                fs::read(asr_path).map_err(|err| format!("Failed to read ASR model: {err}"))?;
-            let vad_bytes =
-                fs::read(vad_path).map_err(|err| format!("Failed to read VAD model: {err}"))?;
-            let models = tinyasr::Models::load(tinyasr::Files {
+                fs::read(asr_path).map_err(|err| format!("خطا در خواندن مدل زبان: {err}"))?;
+            let vad_bytes = fs::read(vad_path)
+                .map_err(|err| format!("خطا در خواندن فایل silero_vad.onnx: {err}"))?;
+            let mut models = tinyasr::Models::load(tinyasr::Files {
                 asr: &asr_bytes,
                 vad: &vad_bytes,
             })
-            .map_err(|err| format!("Failed to initialize tinyasr models: {err:?}"))?;
+            .map_err(|err| format!("خطا در بارگذاری موتور TinyASR: {err:?}"))?;
+            drop(asr_bytes);
+            drop(vad_bytes);
+            models.set_threads(recommended_threads());
 
             self.cached = Some(CachedModel {
                 asr_path: asr_path.to_path_buf(),
-                models,
+                models: Arc::new(models),
             });
         }
 
-        Ok(&self.cached.as_ref().unwrap().models)
+        Ok(Arc::clone(&self.cached.as_ref().unwrap().models))
     }
 
     pub fn transcribe_samples(
@@ -160,50 +230,8 @@ impl AsrEngine {
         language: &str,
         samples_16k: &[f32],
     ) -> Result<TranscriptionResult, String> {
-        let lang = language.trim().to_lowercase();
-        let models = self.ensure_loaded(asr_path, vad_path)?;
-        let langs = [lang.as_str()];
-        let mut session = tinyasr::Session::new(models, &langs, Default::default());
-        let mut words = Vec::new();
-
-        for chunk in samples_16k.chunks(PUSH_CHUNK_SAMPLES) {
-            for event in session.push(chunk) {
-                if let tinyasr::Event::Commit(committed) = event {
-                    for w in committed {
-                        words.push(WordTimestamp {
-                            word: w.text,
-                            start_ms: (w.start.max(0.0) * 1000.0).round() as u64,
-                            end_ms: (w.end.max(0.0) * 1000.0).round() as u64,
-                            join: w.join,
-                        });
-                    }
-                }
-            }
-        }
-
-        for event in session.finish() {
-            if let tinyasr::Event::Commit(committed) = event {
-                for w in committed {
-                    words.push(WordTimestamp {
-                        word: w.text,
-                        start_ms: (w.start.max(0.0) * 1000.0).round() as u64,
-                        end_ms: (w.end.max(0.0) * 1000.0).round() as u64,
-                        join: w.join,
-                    });
-                }
-            }
-        }
-
-        let duration_ms =
-            ((samples_16k.len() as f64 / TARGET_SAMPLE_RATE as f64) * 1000.0).round() as u64;
-        let text = join_words(&words);
-
-        Ok(TranscriptionResult {
-            language: lang,
-            text,
-            words,
-            duration_ms,
-        })
+        let models = self.load_models_arc(asr_path, vad_path)?;
+        Ok(transcribe_file_samples(models, language, samples_16k, |_| {}))
     }
 }
 

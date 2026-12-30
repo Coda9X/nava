@@ -44,7 +44,7 @@ function modelRowMarkup(model) {
   `;
 }
 
-export function renderDashboardView(container, { onRescan }) {
+export function renderDashboardView(container, { onRescan, onDownloadVad }) {
   container.innerHTML = `
     <div class="page-header">
       <div>
@@ -54,6 +54,14 @@ export function renderDashboardView(container, { onRescan }) {
       <button class="btn" id="btnRefresh" type="button">
         ${renderIcon("refresh")}
         <span>بررسی مجدد</span>
+      </button>
+    </div>
+
+    <div class="vad-alert-banner hidden" id="dashboardVadAlert">
+      <div class="vad-alert-text" id="dashboardVadAlertText">فایل silero_vad.onnx نصب نیست یا آسیب‌دیده است.</div>
+      <button class="btn btn-sm btn-primary" id="dashboardDownloadVadBtn" type="button">
+        ${renderIcon("download")}
+        <span>دانلود Silero VAD</span>
       </button>
     </div>
 
@@ -105,6 +113,9 @@ export function renderDashboardView(container, { onRescan }) {
   `;
 
   container.querySelector("#btnRefresh").addEventListener("click", onRescan);
+  container
+    .querySelector("#dashboardDownloadVadBtn")
+    .addEventListener("click", onDownloadVad);
 }
 
 export function updateDashboardStats(stats) {
@@ -158,8 +169,24 @@ export function updateDashboardStorage(storage) {
 export function updateDashboardModels(models) {
   const listEl = document.getElementById("dashboardModelsList");
   const badgeEl = document.getElementById("dashboardHealthBadge");
+  const vadAlert = document.getElementById("dashboardVadAlert");
+  const vadText = document.getElementById("dashboardVadAlertText");
   if (!listEl || !badgeEl) {
     return;
+  }
+
+  const vadModel = (models || []).find(
+    (model) => model.kind === "vad" || model.filename === "silero_vad.onnx"
+  );
+  if (vadAlert && vadText) {
+    const vadOk = vadModel && vadModel.installed && vadModel.status === "ok";
+    vadAlert.classList.toggle("hidden", Boolean(vadOk));
+    if (!vadOk) {
+      vadText.textContent =
+        vadModel && vadModel.installed && vadModel.status === "corrupt"
+          ? "فایل silero_vad.onnx آسیب‌دیده است. برای رفع مشکل دوباره دانلود کنید."
+          : "فایل silero_vad.onnx نصب نیست؛ برای تبدیل صوت و دیکته لازم است.";
+    }
   }
 
   const languageModels = (models || []).filter(

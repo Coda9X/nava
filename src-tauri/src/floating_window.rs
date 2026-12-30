@@ -2,6 +2,7 @@ use crate::config::FloatingBarConfig;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 
 pub const FLOATING_WINDOW_LABEL: &str = "floating";
+pub const FLOATING_CONFIG_UPDATED_EVENT: &str = "floating-config-updated";
 
 #[derive(Debug, Clone, Copy)]
 pub struct MonitorRect {
@@ -11,12 +12,63 @@ pub struct MonitorRect {
     pub height: u32,
 }
 
-pub fn preset_dimensions(size: &str) -> (f64, f64) {
-    match size {
-        "compact" => (430.0, 46.0),
-        "large" => (550.0, 56.0),
-        _ => (490.0, 50.0),
+pub fn scaled_dimensions(scale_percent: u32) -> (f64, f64) {
+    let scale = (scale_percent.clamp(70, 150) as f64) / 100.0;
+    let width = (490.0 * scale).round().clamp(343.0, 735.0);
+    let height = (52.0 * scale).round().clamp(36.0, 78.0);
+    (width, height)
+}
+
+pub fn collapsed_handle_dimensions(edge: &str) -> (u32, u32) {
+    match edge {
+        "top" | "bottom" => (72, 14),
+        _ => (16, 60),
     }
+}
+
+pub fn snap_to_nearest_edge(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    monitor: MonitorRect,
+) -> (i32, i32, &'static str) {
+    let left_edge = monitor.x;
+    let right_edge = (monitor.x + monitor.width as i32 - width).max(monitor.x);
+    let top_edge = monitor.y;
+    let bottom_edge = (monitor.y + monitor.height as i32 - height).max(monitor.y);
+
+    let cx = x.clamp(left_edge, right_edge);
+    let cy = y.clamp(top_edge, bottom_edge);
+
+    let dist_left = (cx - left_edge).abs();
+    let dist_right = (right_edge - cx).abs();
+    let dist_top = (cy - top_edge).abs();
+    let dist_bottom = (bottom_edge - cy).abs();
+
+    let min_dist = dist_left.min(dist_right).min(dist_top).min(dist_bottom);
+    if min_dist == dist_left {
+        (left_edge, cy, "left")
+    } else if min_dist == dist_right {
+        (right_edge, cy, "right")
+    } else if min_dist == dist_top {
+        (cx, top_edge, "top")
+    } else {
+        (cx, bottom_edge, "bottom")
+    }
+}
+
+fn find_monitor_for_point(x: i32, y: i32, monitors: &[MonitorRect]) -> Option<MonitorRect> {
+    let first = monitors.first().copied()?;
+    monitors
+        .iter()
+        .copied()
+        .find(|m| {
+            let right = m.x + m.width as i32;
+            let bottom = m.y + m.height as i32;
+            x >= m.x && x < right && y >= m.y && y < bottom
+        })
+        .or(Some(first))
 }
 
 pub fn clamp_position_to_monitors(
@@ -86,9 +138,17 @@ fn collect_monitors(app: &AppHandle) -> Vec<MonitorRect> {
 }
 
 pub fn create_floating_window(app: &AppHandle, cfg: &FloatingBarConfig) -> tauri::Result<()> {
-    let (width, height) = preset_dimensions(&cfg.size);
+    let (width, height) = scaled_dimensions(cfg.scale_percent);
     let monitors = collect_monitors(app);
-    let (x, y) = clamp_position_to_monitors(cfg.x, cfg.y, width as i32, height as i32, &monitors);
+    let (mut x, mut y) =
+        clamp_position_to_monitors(cfg.x, cfg.y, width as i32, height as i32, &monitors);
+    if cfg.mode == "dock" {
+        if let Some(monitor) = find_monitor_for_point(x, y, &monitors) {
+            let (sx, sy, _) = snap_to_nearest_edge(x, y, width as i32, height as i32, monitor);
+            x = sx;
+            y = sy;
+        }
+    }
 
     if let Some(existing) = app.get_webview_window(FLOATING_WINDOW_LABEL) {
         let _ = existing.set_size(PhysicalSize::new(width as u32, height as u32));
@@ -137,15 +197,126 @@ pub fn destroy_floating_window(app: &AppHandle) -> tauri::Result<()> {
 
 pub fn update_floating_geometry(app: &AppHandle, cfg: &FloatingBarConfig) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(FLOATING_WINDOW_LABEL) {
-        let (width, height) = preset_dimensions(&cfg.size);
+        let (width, height) = scaled_dimensions(cfg.scale_percent);
         let monitors = collect_monitors(app);
-        let (x, y) =
-            clamp_position_to_monitors(cfg.x, cfg.y, width as i32, height as i32, &monitors);
+        let current_pos = window.outer_position().ok();
+        let base_x = cfg.x.or_else(|| current_pos.map(|p| p.x));
+        let base_y = cfg.y.or_else(|| current_pos.map(|p| p.y));
+        let (mut x, mut y) =
+            clamp_position_to_monitors(base_x, base_y, width as i32, height as i32, &monitors);
+        if cfg.mode == "dock" {
+            if let Some(monitor) = find_monitor_for_point(x, y, &monitors) {
+                let (sx, sy, _) = snap_to_nearest_edge(x, y, width as i32, height as i32, monitor);
+                x = sx;
+                y = sy;
+            }
+        }
         let _ = window.set_size(PhysicalSize::new(width as u32, height as u32));
         let _ = window.set_position(PhysicalPosition::new(x, y));
         apply_no_activate_style(&window);
     }
     Ok(())
+}
+
+pub fn snap_window_to_edge(
+    app: &AppHandle,
+    cfg: &FloatingBarConfig,
+) -> Option<(i32, i32, String)> {
+    let window = app.get_webview_window(FLOATING_WINDOW_LABEL)?;
+    let (width, height) = scaled_dimensions(cfg.scale_percent);
+    let pos = window.outer_position().ok()?;
+    let monitors = collect_monitors(app);
+    let monitor = find_monitor_for_point(pos.x, pos.y, &monitors)?;
+    let (sx, sy, edge) = snap_to_nearest_edge(pos.x, pos.y, width as i32, height as i32, monitor);
+    let _ = window.set_size(PhysicalSize::new(width as u32, height as u32));
+    let _ = window.set_position(PhysicalPosition::new(sx, sy));
+    apply_no_activate_style(&window);
+    Some((sx, sy, edge.to_string()))
+}
+
+pub fn set_dock_collapsed_bounds(
+    app: &AppHandle,
+    cfg: &FloatingBarConfig,
+    collapsed: bool,
+    edge: Option<&str>,
+) -> Option<String> {
+    let window = app.get_webview_window(FLOATING_WINDOW_LABEL)?;
+    let pos = window.outer_position().ok()?;
+    let current_size = window.outer_size().ok()?;
+    let monitors = collect_monitors(app);
+    let monitor = find_monitor_for_point(pos.x, pos.y, &monitors)?;
+    let detected_edge = edge.unwrap_or_else(|| {
+        snap_to_nearest_edge(
+            pos.x,
+            pos.y,
+            current_size.width as i32,
+            current_size.height as i32,
+            monitor,
+        )
+        .2
+    });
+
+    if collapsed {
+        let (cw, ch) = collapsed_handle_dimensions(detected_edge);
+        let center_x = pos.x + (current_size.width as i32) / 2;
+        let center_y = pos.y + (current_size.height as i32) / 2;
+        let (nx, ny) = match detected_edge {
+            "right" => (
+                (monitor.x + monitor.width as i32 - cw as i32).max(monitor.x),
+                (center_y - ch as i32 / 2)
+                    .clamp(monitor.y, (monitor.y + monitor.height as i32 - ch as i32).max(monitor.y)),
+            ),
+            "left" => (
+                monitor.x,
+                (center_y - ch as i32 / 2)
+                    .clamp(monitor.y, (monitor.y + monitor.height as i32 - ch as i32).max(monitor.y)),
+            ),
+            "top" => (
+                (center_x - cw as i32 / 2)
+                    .clamp(monitor.x, (monitor.x + monitor.width as i32 - cw as i32).max(monitor.x)),
+                monitor.y,
+            ),
+            _ => (
+                (center_x - cw as i32 / 2)
+                    .clamp(monitor.x, (monitor.x + monitor.width as i32 - cw as i32).max(monitor.x)),
+                (monitor.y + monitor.height as i32 - ch as i32).max(monitor.y),
+            ),
+        };
+        let _ = window.set_size(PhysicalSize::new(cw, ch));
+        let _ = window.set_position(PhysicalPosition::new(nx, ny));
+    } else {
+        let (fw, fh) = scaled_dimensions(cfg.scale_percent);
+        let fw_u = fw as u32;
+        let fh_u = fh as u32;
+        let center_x = pos.x + (current_size.width as i32) / 2;
+        let center_y = pos.y + (current_size.height as i32) / 2;
+        let (nx, ny) = match detected_edge {
+            "right" => (
+                (monitor.x + monitor.width as i32 - fw_u as i32).max(monitor.x),
+                (center_y - fh_u as i32 / 2)
+                    .clamp(monitor.y, (monitor.y + monitor.height as i32 - fh_u as i32).max(monitor.y)),
+            ),
+            "left" => (
+                monitor.x,
+                (center_y - fh_u as i32 / 2)
+                    .clamp(monitor.y, (monitor.y + monitor.height as i32 - fh_u as i32).max(monitor.y)),
+            ),
+            "top" => (
+                (center_x - fw_u as i32 / 2)
+                    .clamp(monitor.x, (monitor.x + monitor.width as i32 - fw_u as i32).max(monitor.x)),
+                monitor.y,
+            ),
+            _ => (
+                (center_x - fw_u as i32 / 2)
+                    .clamp(monitor.x, (monitor.x + monitor.width as i32 - fw_u as i32).max(monitor.x)),
+                (monitor.y + monitor.height as i32 - fh_u as i32).max(monitor.y),
+            ),
+        };
+        let _ = window.set_size(PhysicalSize::new(fw_u, fh_u));
+        let _ = window.set_position(PhysicalPosition::new(nx, ny));
+    }
+    apply_no_activate_style(&window);
+    Some(detected_edge.to_string())
 }
 
 #[cfg(test)]
@@ -167,5 +338,42 @@ mod tests {
         let (neg_x, neg_y) = clamp_position_to_monitors(Some(-500), Some(-200), 620, 58, &monitors);
         assert_eq!(neg_x, 0);
         assert_eq!(neg_y, 0);
+    }
+
+    #[test]
+    fn snaps_to_nearest_screen_edge() {
+        let monitor = MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let (lx, _, ledge) = snap_to_nearest_edge(30, 400, 490, 52, monitor);
+        assert_eq!(lx, 0);
+        assert_eq!(ledge, "left");
+
+        let (rx, _, redge) = snap_to_nearest_edge(1400, 400, 490, 52, monitor);
+        assert_eq!(rx, 1920 - 490);
+        assert_eq!(redge, "right");
+
+        let (_, ty, tedge) = snap_to_nearest_edge(700, 12, 490, 52, monitor);
+        assert_eq!(ty, 0);
+        assert_eq!(tedge, "top");
+
+        let (_, by, bedge) = snap_to_nearest_edge(700, 1020, 490, 52, monitor);
+        assert_eq!(by, 1080 - 52);
+        assert_eq!(bedge, "bottom");
+    }
+
+    #[test]
+    fn scales_dimensions_within_bounds() {
+        let (w_min, h_min) = scaled_dimensions(10);
+        assert_eq!((w_min, h_min), (343.0, 36.0));
+
+        let (w_mid, h_mid) = scaled_dimensions(100);
+        assert_eq!((w_mid, h_mid), (490.0, 52.0));
+
+        let (w_max, h_max) = scaled_dimensions(300);
+        assert_eq!((w_max, h_max), (735.0, 78.0));
     }
 }

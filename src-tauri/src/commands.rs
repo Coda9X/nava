@@ -1,18 +1,22 @@
-use crate::asr_engine::{resolve_model_for_language, TranscriptionResult};
-use crate::audio_decoder::decode_audio_to_16k_mono;
+use crate::asr_engine::{
+    resolve_model_for_language, transcribe_file_samples, verify_asr_file, verify_vad_file,
+    TranscriptionResult,
+};
+use crate::audio_decoder::{decode_audio_to_16k_mono_with_stage, read_wav_16k_mono_direct};
 use crate::config::{self, AppConfig, CustomModelMeta};
-use crate::floating_window;
+use crate::floating_window::{self, FLOATING_CONFIG_UPDATED_EVENT, FLOATING_WINDOW_LABEL};
 use crate::mic::{self, DictationStateSnapshot, MicDeviceInfo};
 use crate::model_catalog::{self, RemoteCatalogResult};
 use crate::models::{scan_models_in_dir_with_custom, ModelInfo, ModelKind, ModelStatus};
 use crate::stats::{self, AppStats, StatsSummary};
-use crate::typer::{self, CueKind, TargetLockInfo};
 use crate::storage::{calculate_storage_stats, StorageStats};
 use crate::system_stats::{read_current_stats, SystemStats};
+use crate::typer::{self, CueKind, TargetLockInfo};
 use crate::window_manager::{destroy_main_window, minimize_main_window};
 use crate::AppState;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::UpdaterExt;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,24 +70,106 @@ pub async fn list_installed_asr_models(state: State<'_, AppState>) -> Result<Vec
     .map_err(|err| err.to_string())
 }
 
+pub const PLAYGROUND_TRANSCRIBE_STAGE_EVENT: &str = "playground-transcribe-stage";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscribeStagePayload {
+    pub stage: String,
+    pub message: String,
+    pub percent: Option<u32>,
+}
+
+fn emit_transcribe_stage(app: &AppHandle, stage: &str, message: &str, percent: Option<u32>) {
+    let _ = app.emit(
+        PLAYGROUND_TRANSCRIBE_STAGE_EVENT,
+        TranscribeStagePayload {
+            stage: stage.to_string(),
+            message: message.to_string(),
+            percent,
+        },
+    );
+}
+
 #[tauri::command]
 pub async fn transcribe_audio_file(
     app: AppHandle,
     file_path: String,
     language: String,
+    bypass_conversion: Option<bool>,
 ) -> Result<TranscriptionResult, String> {
+    let bypass = bypass_conversion.unwrap_or(false);
     let dir = config::models_dir();
-    let asr_path = resolve_model_for_language(&dir, &language)?;
+    let asr_path = resolve_model_for_language(&dir, &language).map_err(|_| {
+        let msg = format!(
+            "مدل زبان «{language}» نصب نیست. ابتدا از تب مدل‌ها فایل .tzf مربوط به این زبان را دانلود کنید."
+        );
+        emit_transcribe_stage(&app, "error", &msg, None);
+        msg
+    })?;
+    if let Err(err) = verify_asr_file(&asr_path) {
+        emit_transcribe_stage(&app, "error", &err, None);
+        return Err(err);
+    }
     let vad_path = dir.join("silero_vad.onnx");
+    if let Err(err) = verify_vad_file(&vad_path) {
+        emit_transcribe_stage(&app, "error", &err, None);
+        return Err(err);
+    }
     let audio_path = std::path::PathBuf::from(file_path);
+    let app_for_task = app.clone();
 
-    tokio::task::spawn_blocking(move || {
-        let samples = decode_audio_to_16k_mono(&audio_path)?;
-        let state = app.state::<AppState>();
-        let result = {
-            let mut engine = state.asr_engine.lock().map_err(|err| err.to_string())?;
-            engine.transcribe_samples(&asr_path, &vad_path, &language, &samples)?
+    let blocking_task = tokio::task::spawn_blocking(move || {
+        let samples = if bypass {
+            emit_transcribe_stage(
+                &app_for_task,
+                "decoding",
+                "در حال خواندن مستقیم فایل WAV (16kHz مونو)...",
+                None,
+            );
+            read_wav_16k_mono_direct(&audio_path)?
+        } else {
+            decode_audio_to_16k_mono_with_stage(&audio_path, |stage| {
+                let msg = if stage == "resampling" {
+                    "در حال تبدیل نرخ نمونه‌برداری به 16kHz مونو..."
+                } else {
+                    "در حال خواندن و دیکود فایل صوتی..."
+                };
+                emit_transcribe_stage(&app_for_task, stage, msg, None);
+            })
+            .map_err(|err| {
+                format!("خطا در دیکود فایل صوتی (فرمت نامعتبر یا فایل آسیب‌دیده): {err}")
+            })?
         };
+
+        emit_transcribe_stage(
+            &app_for_task,
+            "loading_model",
+            "در حال بارگذاری مدل زبان و Silero VAD...",
+            None,
+        );
+        let state = app_for_task.state::<AppState>();
+        let models = {
+            let mut engine = state.asr_engine.lock().map_err(|err| err.to_string())?;
+            engine.load_models_arc(&asr_path, &vad_path)?
+        };
+
+        emit_transcribe_stage(
+            &app_for_task,
+            "transcribing",
+            "در حال تبدیل گفتار به متن...",
+            Some(0),
+        );
+        let app_for_progress = app_for_task.clone();
+        let result = transcribe_file_samples(models, &language, &samples, move |pct| {
+            emit_transcribe_stage(
+                &app_for_progress,
+                "transcribing",
+                "در حال تبدیل گفتار به متن...",
+                Some(pct),
+            );
+        });
+
         let word_count = result.words.len() as u64;
         if let Ok(mut guard) = state.stats.lock() {
             stats::record_session_in_stats(
@@ -95,10 +181,54 @@ pub async fn transcribe_audio_file(
             );
             let _ = stats::save_stats(&guard);
         }
-        Ok(result)
-    })
+        emit_transcribe_stage(&app_for_task, "done", "تبدیل با موفقیت انجام شد.", Some(100));
+        Ok::<TranscriptionResult, String>(result)
+    });
+
+    match tokio::time::timeout(std::time::Duration::from_secs(120), blocking_task).await {
+        Ok(Ok(Ok(res))) => Ok(res),
+        Ok(Ok(Err(err))) => {
+            emit_transcribe_stage(&app, "error", &err, None);
+            Err(err)
+        }
+        Ok(Err(join_err)) => {
+            let msg = format!("خطای غیرمنتظره در پردازش فایل صوتی: {join_err}");
+            emit_transcribe_stage(&app, "error", &msg, None);
+            Err(msg)
+        }
+        Err(_) => {
+            let msg = "زمان پردازش فایل صوتی به پایان رسید (تایم‌اوت ۱۲۰ ثانیه). لطفاً فایل کوتاه‌تری امتحان کنید.".to_string();
+            emit_transcribe_stage(&app, "error", &msg, None);
+            Err(msg)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn download_silero_vad(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let use_system_proxy = state
+        .config
+        .lock()
+        .map_err(|err| err.to_string())?
+        .use_system_proxy;
+    let filename = "silero_vad.onnx.gz".to_string();
+    let download_url =
+        "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz"
+            .to_string();
+    let fallback_url =
+        "https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/silero_vad.onnx.gz"
+            .to_string();
+    model_catalog::download_model_file(
+        &app,
+        filename,
+        download_url,
+        fallback_url,
+        use_system_proxy,
+    )
     .await
-    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -116,15 +246,52 @@ pub fn reset_stats(state: State<'_, AppState>) -> Result<StatsSummary, String> {
     Ok(stats::summarize_stats(&guard))
 }
 
+struct FloatingBusyGuard<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for FloatingBusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+async fn run_floating_on_main<F>(app: AppHandle, task: F) -> Result<(), String>
+where
+    F: FnOnce(AppHandle) -> Result<(), String> + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let dispatch_res = app_clone.run_on_main_thread(move || {
+            let res = task(app);
+            let _ = tx.send(res);
+        });
+        if let Err(err) = dispatch_res {
+            eprintln!("floating main thread dispatch error: {err}");
+        }
+    });
+    rx.await.map_err(|err| err.to_string())?
+}
+
 #[tauri::command]
-pub fn show_floating_bar(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn show_floating_bar(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if state
+        .floating_busy
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _guard = FloatingBusyGuard(&state.floating_busy);
     let cfg = state
         .config
         .lock()
         .map_err(|err| err.to_string())?
         .floating_bar
         .clone();
-    floating_window::create_floating_window(&app, &cfg).map_err(|err| err.to_string())
+    run_floating_on_main(app, move |handle| {
+        floating_window::create_floating_window(&handle, &cfg).map_err(|err| err.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -133,30 +300,146 @@ pub fn floating_bar_ready(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn hide_floating_bar(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let _ = floating_window::destroy_floating_window(&app);
-    let mut guard = state.config.lock().map_err(|err| err.to_string())?;
-    guard.floating_bar.enabled = false;
-    let saved = config::save_config(&guard).map_err(|err| err.to_string())?;
-    *guard = saved;
+pub async fn hide_floating_bar(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if state
+        .floating_busy
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _guard = FloatingBusyGuard(&state.floating_busy);
+    let was_recording = {
+        let mut mic_guard = state.mic.lock().map_err(|err| err.to_string())?;
+        if mic_guard.is_recording() {
+            mic_guard.stop();
+            true
+        } else {
+            false
+        }
+    };
+    if !was_recording {
+        if let Ok(mut engine) = state.asr_engine.lock() {
+            engine.clear_cache();
+        }
+    }
+    {
+        let mut guard = state.config.lock().map_err(|err| err.to_string())?;
+        guard.floating_bar.enabled = false;
+        let saved = config::save_config(&guard).map_err(|err| err.to_string())?;
+        *guard = saved;
+    }
+    let _ = run_floating_on_main(app, |handle| {
+        floating_window::destroy_floating_window(&handle).map_err(|err| err.to_string())
+    })
+    .await;
     Ok(())
 }
 
 #[tauri::command]
-pub fn apply_floating_config(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn apply_floating_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if state
+        .floating_busy
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _guard = FloatingBusyGuard(&state.floating_busy);
+    let full_cfg = state.config.lock().map_err(|err| err.to_string())?.clone();
+    let cfg = full_cfg.floating_bar.clone();
+    let exists = app.get_webview_window(FLOATING_WINDOW_LABEL).is_some();
+
+    if cfg.enabled {
+        if exists {
+            let _ = app.emit_to(
+                FLOATING_WINDOW_LABEL,
+                FLOATING_CONFIG_UPDATED_EVENT,
+                &full_cfg,
+            );
+            run_floating_on_main(app, move |handle| {
+                floating_window::update_floating_geometry(&handle, &cfg)
+                    .map_err(|err| err.to_string())
+            })
+            .await?;
+        } else {
+            run_floating_on_main(app, move |handle| {
+                floating_window::create_floating_window(&handle, &cfg)
+                    .map_err(|err| err.to_string())
+            })
+            .await?;
+        }
+    } else if exists {
+        run_floating_on_main(app, |handle| {
+            floating_window::destroy_floating_window(&handle).map_err(|err| err.to_string())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn snap_floating_to_edge(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
     let cfg = state
         .config
         .lock()
         .map_err(|err| err.to_string())?
         .floating_bar
         .clone();
-    if cfg.enabled {
-        floating_window::create_floating_window(&app, &cfg).map_err(|err| err.to_string())?;
-        floating_window::update_floating_geometry(&app, &cfg).map_err(|err| err.to_string())?;
-    } else {
-        floating_window::destroy_floating_window(&app).map_err(|err| err.to_string())?;
+    if cfg.mode != "dock" {
+        return Ok(None);
     }
-    Ok(())
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<(i32, i32, String)>>();
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = app_clone.run_on_main_thread(move || {
+            let res = floating_window::snap_window_to_edge(&app, &cfg);
+            let _ = tx.send(res);
+        });
+    });
+    if let Ok(Some((sx, sy, edge))) = rx.await {
+        let mut guard = state.config.lock().map_err(|err| err.to_string())?;
+        guard.floating_bar.x = Some(sx);
+        guard.floating_bar.y = Some(sy);
+        let saved = config::save_config(&guard).map_err(|err| err.to_string())?;
+        *guard = saved;
+        return Ok(Some(edge));
+    }
+    Ok(None)
+}
+
+#[tauri::command]
+pub async fn set_floating_dock_collapsed(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    collapsed: bool,
+    edge: Option<String>,
+) -> Result<Option<String>, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|err| err.to_string())?
+        .floating_bar
+        .clone();
+    if cfg.mode != "dock" {
+        return Ok(None);
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = app_clone.run_on_main_thread(move || {
+            let res =
+                floating_window::set_dock_collapsed_bounds(&app, &cfg, collapsed, edge.as_deref());
+            let _ = tx.send(res);
+        });
+    });
+    Ok(rx.await.unwrap_or(None))
 }
 
 #[tauri::command]
