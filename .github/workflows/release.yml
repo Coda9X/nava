@@ -39,3 +39,16 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: --features hardened
+
+      - name: Upload portable executable
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $exe = Join-Path "src-tauri\target\release" "nava.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Portable binary not found at $exe"
+          }
+          Copy-Item $exe "Nava-portable.exe" -Force
+          $version = (Get-Content "src-tauri\tauri.conf.json" | ConvertFrom-Json).version
+          gh release upload "v$version" "Nava-portable.exe" --clobber
