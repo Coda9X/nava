@@ -275,6 +275,11 @@ export function setPlaygroundSessionAudio(filePath, fileUrl, durationMs = 0) {
   audio.src = fileUrl;
   audio.load();
   const estSec = Math.max(0, Number(durationMs) / 1000 || 0);
+  const liveDurBadge = document.getElementById("liveDurationBadge");
+  if (liveDurBadge && durationMs > 0) {
+    liveDurBadge.textContent = formatDurationMs(durationMs);
+    liveDurBadge.classList.remove("hidden");
+  }
   if (slider) {
     slider.value = "0";
     slider.max = String(Math.max(1, estSec));
@@ -368,6 +373,7 @@ export function renderPlaygroundView(container, callbacks) {
       <div class="section-title">
         <span>خروجی زنده (Live Transcription)</span>
         <div class="toolbar-group">
+          <span class="badge ok hidden" id="liveDurationBadge">0.00 s</span>
           <span class="version-badge" id="liveWordCountBadge">0 کلمه</span>
           <button class="btn btn-sm" id="btnCopyLiveTranscript" type="button">
             ${renderIcon("copy")}
@@ -741,6 +747,11 @@ export function resetPlaygroundLiveTranscript(recording = false) {
   if (countBadge) {
     countBadge.textContent = "0 کلمه";
   }
+  const durBadge = document.getElementById("liveDurationBadge");
+  if (durBadge) {
+    durBadge.classList.add("hidden");
+    durBadge.textContent = "0.00 s";
+  }
 }
 
 export function updatePlaygroundLivePartial(text, recording) {
@@ -767,6 +778,14 @@ export function appendPlaygroundLiveWords(newWords) {
     });
   }
   pendingPartialText = "";
+  const durBadge = document.getElementById("liveDurationBadge");
+  if (durBadge && liveWordMeta.length > 0) {
+    const lastEnd = liveWordMeta[liveWordMeta.length - 1].endMs || 0;
+    if (lastEnd > 0) {
+      durBadge.textContent = formatDurationMs(lastEnd);
+      durBadge.classList.remove("hidden");
+    }
+  }
   scheduleLiveFlush();
 }
 
@@ -895,7 +914,7 @@ export function renderPlaygroundError(message) {
   `;
 }
 
-export function renderPlaygroundResult(result) {
+export function renderPlaygroundResult(result, audioFilePath = "", audioFileUrl = "") {
   const card = document.getElementById("playgroundOutputCard");
   if (!card || !result) {
     return;
@@ -904,26 +923,7 @@ export function renderPlaygroundResult(result) {
 
   const words = result.words || [];
   const transcriptText = result.text || "";
-
-  const chipsMarkup =
-    words.length > 0
-      ? words
-          .map(
-            (w, index) => `
-          <button
-            class="word-chip"
-            type="button"
-            data-word-index="${index}"
-            data-start-ms="${w.startMs}"
-            data-end-ms="${w.endMs}"
-          >
-            <span class="word-text">${w.word}</span>
-            <span class="word-time">${w.startMs}–${w.endMs} ms</span>
-          </button>
-        `
-          )
-          .join("")
-      : '<p class="page-subtitle">کلمه‌ای با زمان‌بندی شناسایی نشد.</p>';
+  const hasAudio = Boolean(audioFileUrl);
 
   card.innerHTML = `
     <div class="section-title">
@@ -941,27 +941,167 @@ export function renderPlaygroundResult(result) {
       </div>
     </div>
 
-    <div class="transcript-box">${transcriptText || "—"}</div>
+    <div class="live-transcript-box" id="playgroundFileTranscript"></div>
 
-    <div class="section-title timestamp-heading">
-      <span>زمان‌بندی کلمات</span>
-      <span class="timing-inspector" id="timingInspector">روی یک کلمه کلیک کنید</span>
+    <div class="session-audio-player${hasAudio ? "" : " is-empty"}" id="playgroundFileAudioPlayer" dir="ltr">
+      <audio id="playgroundFileAudio" preload="metadata"${hasAudio ? ` src="${audioFileUrl}"` : ""}></audio>
+      <button class="audio-play-btn" id="btnFileAudioPlay" type="button"${hasAudio ? "" : " disabled"} data-tooltip="پخش / توقف فایل صوتی">
+        ${PLAY_SVG}
+      </button>
+      <input class="audio-seek-slider" id="fileAudioSeek" type="range" min="0" max="1" step="0.05" value="0"${hasAudio ? "" : " disabled"}>
+      <span class="audio-time-label" id="fileAudioTime">00:00 / ${formatClock((Number(result.durationMs) || 0) / 1000)}</span>
+      <button class="btn btn-sm" id="btnFileAudioDownload" type="button"${audioFilePath ? "" : " disabled"} data-tooltip="دانلود فایل صوتی">
+        ${renderIcon("download")}
+        <span>دانلود WAV</span>
+      </button>
     </div>
-    <div class="words-grid" id="playgroundWordsGrid">${chipsMarkup}</div>
   `;
 
-  const inspector = card.querySelector("#timingInspector");
-  const chips = card.querySelectorAll(".word-chip");
-  chips.forEach((chip) => {
-    chip.addEventListener("click", () => {
-      chips.forEach((c) => c.classList.remove("active"));
-      chip.classList.add("active");
-      const startMs = chip.dataset.startMs;
-      const endMs = chip.dataset.endMs;
-      const wordText = chip.querySelector(".word-text")?.textContent || "";
-      if (inspector) {
-        inspector.textContent = `${wordText}: ${startMs} ms – ${endMs} ms`;
+  const transcriptEl = card.querySelector("#playgroundFileTranscript");
+  if (words.length > 0) {
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < words.length; i += 1) {
+      const w = words[i];
+      if (!w.word) {
+        continue;
+      }
+      if (i > 0 && !w.join) {
+        frag.appendChild(document.createTextNode(" "));
+      }
+      const span = document.createElement("span");
+      span.className = "live-word";
+      span.dataset.wordIndex = String(i);
+      span.dataset.startMs = String(Number(w.startMs) || 0);
+      span.dataset.endMs = String(Number(w.endMs) || 0);
+      span.textContent = w.word;
+      frag.appendChild(span);
+    }
+    transcriptEl.appendChild(frag);
+  } else {
+    transcriptEl.textContent = transcriptText || "—";
+  }
+
+  const audioEl = card.querySelector("#playgroundFileAudio");
+  const playBtn = card.querySelector("#btnFileAudioPlay");
+  const seekSlider = card.querySelector("#fileAudioSeek");
+  const timeLabel = card.querySelector("#fileAudioTime");
+  const downloadBtn = card.querySelector("#btnFileAudioDownload");
+
+  let activeFileWordEl = null;
+  let activeFileWordIdx = -1;
+  let lastFileTimeUpdate = 0;
+
+  const setActiveFileWord = (idx) => {
+    if (idx === activeFileWordIdx) {
+      return;
+    }
+    if (activeFileWordEl) {
+      activeFileWordEl.classList.remove("is-active");
+      activeFileWordEl = null;
+    }
+    activeFileWordIdx = idx;
+    if (idx >= 0) {
+      const el = transcriptEl.querySelector(`[data-word-index="${idx}"]`);
+      if (el) {
+        el.classList.add("is-active");
+        activeFileWordEl = el;
+      }
+    }
+  };
+
+  const findFileWordAtMs = (ms) => {
+    let lo = 0;
+    let hi = words.length - 1;
+    let ans = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if ((Number(words[mid].startMs) || 0) <= ms) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return ans;
+  };
+
+  const updateFilePlayUI = () => {
+    if (!playBtn) {
+      return;
+    }
+    playBtn.innerHTML = audioEl && !audioEl.paused ? PAUSE_SVG : PLAY_SVG;
+  };
+
+  transcriptEl.addEventListener("click", (event) => {
+    const wordEl = event.target.closest("[data-start-ms]");
+    if (!wordEl) {
+      return;
+    }
+    const idx = Number(wordEl.dataset.wordIndex);
+    const startMs = Number(wordEl.dataset.startMs) || 0;
+    setActiveFileWord(Number.isFinite(idx) ? idx : -1);
+    if (audioEl && hasAudio) {
+      audioEl.currentTime = Math.max(0, startMs / 1000);
+      audioEl.play().catch(() => {});
+      updateFilePlayUI();
+    }
+  });
+
+  if (playBtn && audioEl) {
+    playBtn.addEventListener("click", () => {
+      if (!hasAudio) {
+        return;
+      }
+      if (audioEl.paused) {
+        audioEl.play().catch(() => {});
+      } else {
+        audioEl.pause();
+      }
+      updateFilePlayUI();
+    });
+  }
+
+  if (seekSlider && audioEl) {
+    seekSlider.addEventListener("input", () => {
+      if (!hasAudio) {
+        return;
+      }
+      const sec = Number(seekSlider.value) || 0;
+      audioEl.currentTime = sec;
+      setActiveFileWord(findFileWordAtMs(sec * 1000));
+    });
+  }
+
+  if (audioEl) {
+    audioEl.addEventListener("loadedmetadata", () => {
+      const dur = Number.isFinite(audioEl.duration) ? audioEl.duration : 0;
+      seekSlider.max = String(Math.max(0.1, dur));
+      timeLabel.textContent = `${formatClock(audioEl.currentTime)} / ${formatClock(dur)}`;
+    });
+    audioEl.addEventListener("timeupdate", () => {
+      const now = performance.now();
+      if (now - lastFileTimeUpdate < 90) {
+        return;
+      }
+      lastFileTimeUpdate = now;
+      const cur = audioEl.currentTime || 0;
+      const dur = Number.isFinite(audioEl.duration) ? audioEl.duration : 0;
+      seekSlider.value = String(cur);
+      timeLabel.textContent = `${formatClock(cur)} / ${formatClock(dur)}`;
+      if (!audioEl.paused && words.length > 0) {
+        setActiveFileWord(findFileWordAtMs(cur * 1000));
       }
     });
-  });
+    audioEl.addEventListener("play", updateFilePlayUI);
+    audioEl.addEventListener("pause", updateFilePlayUI);
+    audioEl.addEventListener("ended", updateFilePlayUI);
+  }
+
+  if (downloadBtn && audioFilePath) {
+    downloadBtn.addEventListener("click", () => {
+      if (callbacksRef && callbacksRef.onDownloadSessionAudio) {
+        callbacksRef.onDownloadSessionAudio(audioFilePath);
+      }
+    });
+  }
 }

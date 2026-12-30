@@ -190,3 +190,17 @@ pub fn minimize_main_window(app: &AppHandle) -> tauri::Result<()> {
     }
     Ok(())
 }
+
+pub fn toggle_maximize_main_window(app: &AppHandle) -> tauri::Result<bool> {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let is_max = window.is_maximized().unwrap_or(false);
+        if is_max {
+            window.unmaximize()?;
+            return Ok(false);
+        } else {
+            window.maximize()?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}

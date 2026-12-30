@@ -1,5 +1,8 @@
 const iconPaths = {
   minimize: '<path d="M5 12h7"/><path d="M16 12h3"/>',
+  maximize: '<path d="M6 10V7a1 1 0 0 1 1-1h5"/><path d="M16 6h1a1 1 0 0 1 1 1v7"/><path d="M18 17a1 1 0 0 1-1 1h-6"/><path d="M7 18a1 1 0 0 1-1-1v-4"/>',
+  restore: '<path d="M8 9h7a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-5"/><path d="M6 15V10a1 1 0 0 1 1-1"/><path d="M10 6h7a1 1 0 0 1 1 1v6"/>',
+  window: '<path d="M4 9V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v3"/><path d="M4 9h16"/><path d="M4 13v5a2 2 0 0 0 2 2h7"/><path d="M20 13v5a2 2 0 0 1-2 2h-1"/>',
   close: '<path d="M7 7l4 4"/><path d="M13 13l4 4"/><path d="M17 7l-10 10"/>',
   dashboard: '<path d="M4 10V6a2 2 0 0 1 2-2h4"/><path d="M14 4h4a2 2 0 0 1 2 2v4"/><path d="M20 14v4a2 2 0 0 1-2 2h-4"/><path d="M10 20H6a2 2 0 0 1-2-2v-4"/>',
   playground: '<path d="M12 3a3 3 0 0 0-3 3v4"/><path d="M15 10V6a3 3 0 0 0-1-2.2"/><path d="M6 10a6 6 0 0 0 12 0"/><path d="M12 16v5"/><path d="M9 21h6"/>',

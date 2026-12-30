@@ -207,6 +207,17 @@ async function handleClearRecordings() {
   }
 }
 
+async function handleDeleteSelectedRecordings(paths) {
+  try {
+    const removed = await ipc.deleteRecordings(paths);
+    await refreshLibraryRecordings();
+    await refreshModelsAndStorage(false);
+    showToast(`${removed ?? paths.length} فایل ضبط‌شده حذف شد.`);
+  } catch (_err) {
+    showToast("خطا در حذف ضبط‌های انتخاب‌شده.");
+  }
+}
+
 async function handleConfigChange(partial, liveAudio = false) {
   appState.config = {
     ...appState.config,
@@ -423,7 +434,8 @@ async function handleTranscribeAudio({ language, bypassConversion }) {
     });
     if (result) {
       appState.lastTranscriptText = result.text || "";
-      renderPlaygroundResult(result);
+      const fileUrl = ipc.convertFileSrc(appState.selectedAudioPath);
+      renderPlaygroundResult(result, appState.selectedAudioPath, fileUrl);
       showToast("تبدیل صوت به متن با موفقیت انجام شد.");
       await refreshLocalStats();
     } else {
@@ -727,6 +739,13 @@ async function bootstrap() {
   renderTitlebar(document.getElementById("titlebar"), {
     version: appState.version,
     onMinimize: handleMinimize,
+    onToggleMaximize: async () => {
+      try {
+        return await ipc.toggleMaximizeWindow();
+      } catch (_err) {
+        return null;
+      }
+    },
     onClose: handleClose,
   });
 
@@ -784,8 +803,20 @@ async function bootstrap() {
   });
   renderLibraryView(document.getElementById("view-library"), {
     onRefresh: refreshLibraryRecordings,
-    onClearRecordings: handleClearRecordings,
     onOpenInPlayground: handleOpenInPlaygroundFromLibrary,
+    onDeleteSelected: handleDeleteSelectedRecordings,
+    onDownloadRecording: async (sourcePath, filename) => {
+      try {
+        const destPath = await ipc.pickSaveWavPath(filename || "nava-recording.wav");
+        if (!destPath) {
+          return;
+        }
+        await ipc.saveSessionAudioAs({ sourcePath, destPath });
+        showToast("فایل صوتی با موفقیت ذخیره شد.");
+      } catch (err) {
+        showToast(typeof err === "string" ? err : "خطا در دانلود فایل صوتی.");
+      }
+    },
   });
   renderModelsView(document.getElementById("view-models"), {
     useSystemProxy: appState.config.useSystemProxy,

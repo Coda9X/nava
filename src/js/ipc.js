@@ -69,6 +69,7 @@ export const ipc = {
   listCapturableWindows: () => safeInvoke("list_capturable_windows"),
   listRecordings: () => safeInvoke("list_recordings"),
   clearRecordings: () => safeInvoke("clear_recordings"),
+  deleteRecordings: (paths) => safeInvoke("delete_recordings", { paths }),
   setMicGain: (gain) => safeInvoke("set_mic_gain", { gain }),
   setMicMonitor: (enabled) => safeInvoke("set_mic_monitor", { enabled }),
   getLogicalCpuCount: () => safeInvoke("get_logical_cpu_count"),
@@ -122,6 +123,7 @@ export const ipc = {
   getModelsDir: () => safeInvoke("get_models_dir"),
   getAppVersion: () => safeInvoke("get_app_version"),
   minimizeWindow: () => safeInvoke("minimize_window"),
+  toggleMaximizeWindow: () => safeInvoke("toggle_maximize_window"),
   closeToTray: () => safeInvoke("close_to_tray"),
   checkForUpdates: () => safeInvoke("check_for_updates"),
 };

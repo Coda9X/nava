@@ -45,6 +45,42 @@ pub fn collect_descendant_pids(root_pid: u32, parents: &HashMap<u32, Option<u32>
     visited
 }
 
+#[cfg(target_os = "windows")]
+fn read_private_memory_bytes(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    };
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut counters = std::mem::zeroed::<PROCESS_MEMORY_COUNTERS_EX>();
+        counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        let ok = K32GetProcessMemoryInfo(
+            handle,
+            (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(),
+            counters.cb,
+        );
+        CloseHandle(handle);
+        if ok != 0 {
+            Some(counters.PrivateUsage as u64)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_private_memory_bytes(_pid: u32) -> Option<u64> {
+    None
+}
+
 fn collect_process_tree_stats(sys: &mut System, root_pid: Pid, cpu_count: usize) -> SystemStats {
     sys.refresh_processes(ProcessesToUpdate::All, true);
 
@@ -59,7 +95,10 @@ fn collect_process_tree_stats(sys: &mut System, root_pid: Pid, cpu_count: usize)
     for pid_u32 in tree {
         if let Some(process) = sys.process(Pid::from_u32(pid_u32)) {
             total_cpu += process.cpu_usage();
-            total_bytes = total_bytes.saturating_add(process.memory());
+            // Prefer PrivateUsage (excludes shared OS/WebView2 DLL working set)
+            // so the Dashboard matches Windows Task Manager's primary Memory column.
+            let mem_bytes = read_private_memory_bytes(pid_u32).unwrap_or_else(|| process.memory());
+            total_bytes = total_bytes.saturating_add(mem_bytes);
         }
     }
 

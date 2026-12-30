@@ -187,6 +187,24 @@ body,
   transition: transform 0.08s linear, opacity 0.08s linear;
 }
 
+.bar-divider {
+  width: 1px;
+  height: calc(18px * var(--bar-scale));
+  background: var(--border-strong);
+  margin: 0 calc(2px * var(--bar-scale));
+  flex-shrink: 0;
+}
+
+.model-icon-btn {
+  width: calc(34px * var(--bar-scale));
+}
+
+.bar-btn.is-open {
+  background: var(--bg-subtle);
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
 .popover-trigger {
   height: calc(28px * var(--bar-scale));
   max-width: calc(132px * var(--bar-scale));

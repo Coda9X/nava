@@ -164,6 +164,32 @@ pub fn clear_recordings_in_dir(recordings_dir: &Path) -> Result<u64, String> {
     Ok(removed)
 }
 
+/// Deletes only the specified `.wav` files that live strictly inside `recordings_dir`.
+pub fn delete_recordings_in_dir(recordings_dir: &Path, paths: &[String]) -> Result<u64, String> {
+    let Ok(canon_dir) = fs::canonicalize(recordings_dir) else {
+        return Ok(0);
+    };
+    let mut removed = 0u64;
+    for raw in paths {
+        let candidate = Path::new(raw);
+        let Ok(canon_file) = fs::canonicalize(candidate) else {
+            continue;
+        };
+        if !canon_file.starts_with(&canon_dir) || !canon_file.is_file() {
+            continue;
+        }
+        let is_wav = canon_file
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("wav"))
+            .unwrap_or(false);
+        if is_wav && fs::remove_file(&canon_file).is_ok() {
+            removed = removed.saturating_add(1);
+        }
+    }
+    Ok(removed)
+}
+
 pub fn calculate_storage_stats(models_dir: &Path) -> StorageStats {
     let recordings_dir = crate::config::recordings_dir();
     let executable_bytes = env::current_exe()
@@ -229,5 +255,36 @@ mod tests {
         let (date, time) = parse_recording_jalali_datetime("20261230-225541-fa.wav");
         assert_eq!(date, "1405 / 10 / 09");
         assert_eq!(time, "22:55:41");
+    }
+
+    #[test]
+    fn deletes_only_selected_wavs_inside_dir() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("nava_del_rec_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.wav");
+        let b = dir.join("b.wav");
+        let txt = dir.join("note.txt");
+        fs::write(&a, b"1").unwrap();
+        fs::write(&b, b"2").unwrap();
+        fs::write(&txt, b"3").unwrap();
+
+        let removed = delete_recordings_in_dir(
+            &dir,
+            &[
+                a.to_string_lossy().to_string(),
+                txt.to_string_lossy().to_string(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(removed, 1);
+        assert!(!a.exists());
+        assert!(b.exists());
+        assert!(txt.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

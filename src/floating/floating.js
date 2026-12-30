@@ -24,11 +24,11 @@ const btnMute = document.getElementById("btnMute");
 const btnLock = document.getElementById("btnLock");
 const btnCloseBar = document.getElementById("btnCloseBar");
 const micTrigger = document.getElementById("micTrigger");
-const micTriggerText = document.getElementById("micTriggerText");
 const micMenu = document.getElementById("micMenu");
+const windowTrigger = document.getElementById("windowTrigger");
+const windowMenu = document.getElementById("windowMenu");
 const modelTrigger = document.getElementById("modelTrigger");
 const modelTriggerFlag = document.getElementById("modelTriggerFlag");
-const modelTriggerText = document.getElementById("modelTriggerText");
 const modelMenu = document.getElementById("modelMenu");
 
 const MENU_EXTRA_HEIGHT = 200;
@@ -41,9 +41,13 @@ const state = {
   dockEdge: null,
   dockCollapsed: false,
   menuExpanded: false,
+  captureSource: "mic",
+  captureWindowPid: null,
+  captureWindowTitle: "",
   selectedMic: null,
   selectedModel: "",
   mics: [],
+  windows: [],
   models: [],
   alertTimer: null,
   collapseTimer: null,
@@ -84,8 +88,16 @@ if (barAlert) {
   barAlert.addEventListener("click", clearBarAlert);
 }
 
+function allMenus() {
+  return [
+    { menu: micMenu, trigger: micTrigger },
+    { menu: windowMenu, trigger: windowTrigger },
+    { menu: modelMenu, trigger: modelTrigger },
+  ];
+}
+
 function hasOpenMenu() {
-  return micMenu.classList.contains("open") || modelMenu.classList.contains("open");
+  return allMenus().some(({ menu }) => menu.classList.contains("open"));
 }
 
 function cancelDockCollapse() {
@@ -110,19 +122,19 @@ async function restoreWindowHeight() {
 }
 
 async function closeAllMenus() {
-  micMenu.classList.remove("open");
-  modelMenu.classList.remove("open");
-  micTrigger.classList.remove("is-open");
-  modelTrigger.classList.remove("is-open");
+  for (const { menu, trigger } of allMenus()) {
+    menu.classList.remove("open");
+    trigger.classList.remove("is-open");
+  }
   await restoreWindowHeight();
 }
 
 function positionMenu(menu, trigger, direction) {
   const triggerRect = trigger.getBoundingClientRect();
   const barRect = barEl.getBoundingClientRect();
-  const maxW = Math.max(180, Math.min(280, window.innerWidth - 12));
+  const maxW = Math.max(170, Math.min(260, window.innerWidth - 12));
   menu.style.maxWidth = `${maxW}px`;
-  const desiredLeft = Math.max(6, Math.min(window.innerWidth - maxW - 6, triggerRect.left));
+  const desiredLeft = Math.max(6, Math.min(window.innerWidth - maxW - 6, triggerRect.left - 40));
   menu.style.left = `${desiredLeft}px`;
   menu.style.right = "auto";
   if (direction === "down") {
@@ -146,11 +158,10 @@ function toggleMenu(menu, trigger, refreshFn) {
     closeAllMenus();
     return;
   }
-  // Close sibling menu cleanly without collapsing the window twice
-  micMenu.classList.remove("open");
-  modelMenu.classList.remove("open");
-  micTrigger.classList.remove("is-open");
-  modelTrigger.classList.remove("is-open");
+  for (const item of allMenus()) {
+    item.menu.classList.remove("open");
+    item.trigger.classList.remove("is-open");
+  }
 
   const revealMenu = (direction) => {
     requestAnimationFrame(() => {
@@ -189,7 +200,6 @@ function toggleMenu(menu, trigger, refreshFn) {
     revealMenu(direction);
   }
 
-  // Silently refresh list in the background without blocking menu open.
   if (refreshFn) {
     refreshFn().catch(() => {});
   }
@@ -289,6 +299,18 @@ window.addEventListener("blur", () => {
   }
 });
 
+function updateSourceActiveUI() {
+  const isWin = state.captureSource === "window";
+  micTrigger.classList.toggle("active", !isWin);
+  windowTrigger.classList.toggle("active", isWin);
+  windowTrigger.setAttribute(
+    "data-tooltip",
+    isWin && state.captureWindowTitle
+      ? `منبع صدا: ${state.captureWindowTitle}`
+      : "منبع صدای پنجره"
+  );
+}
+
 function applyBarAppearance(config) {
   applyHardeningGuard(config?.disableDevtools);
   const theme = config?.theme === "light" ? "light" : "dark";
@@ -298,6 +320,12 @@ function applyBarAppearance(config) {
     if (state.models.length > 0) {
       renderModelMenu();
     }
+  }
+  if (config?.captureSource) {
+    state.captureSource = config.captureSource;
+    state.captureWindowPid = config.captureWindowPid ?? null;
+    state.captureWindowTitle = config.captureWindowTitle || "";
+    updateSourceActiveUI();
   }
   const fb = config?.floatingBar || {};
   const scalePercent = Math.max(70, Math.min(150, Number(fb.scalePercent ?? 100)));
@@ -333,7 +361,7 @@ function updateMuteUI(muted) {
   btnMute.classList.toggle("muted", state.muted);
   btnMute.setAttribute(
     "data-tooltip",
-    state.muted ? "وصل کردن صدا" : "قطع کردن صدا"
+    state.muted ? "وصل صدا" : "قطع صدا"
   );
 }
 
@@ -359,10 +387,20 @@ function createFlagElement(langSlug) {
   return el;
 }
 
+function persistConfigPatch(patch) {
+  invoke("get_config")
+    .then((cfg) => {
+      if (cfg) {
+        return invoke("save_config", { config: { ...cfg, ...patch } });
+      }
+      return null;
+    })
+    .catch(() => {});
+}
+
 function renderMicMenu() {
   micMenu.innerHTML = "";
   if (state.mics.length === 0) {
-    micTriggerText.textContent = "بدون میکروفون";
     micTrigger.setAttribute("data-tooltip", "میکروفونی یافت نشد");
     const empty = document.createElement("div");
     empty.className = "popover-empty";
@@ -375,13 +413,14 @@ function renderMicMenu() {
     state.mics.find((m) => m.isDefault) ||
     state.mics[0];
   state.selectedMic = active.name;
-  micTriggerText.textContent = active.name;
-  micTrigger.setAttribute("data-tooltip", active.name);
+  micTrigger.setAttribute("data-tooltip", `میکروفون: ${active.name}`);
 
   for (const m of state.mics) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `popover-item${m.name === state.selectedMic ? " active" : ""}`;
+    btn.className = `popover-item${
+      state.captureSource === "mic" && m.name === state.selectedMic ? " active" : ""
+    }`;
     btn.setAttribute("data-tooltip", m.name);
 
     const text = document.createElement("span");
@@ -392,10 +431,73 @@ function renderMicMenu() {
     btn.addEventListener("click", (event) => {
       event.stopPropagation();
       state.selectedMic = m.name;
+      state.captureSource = "mic";
+      state.captureWindowPid = null;
+      state.captureWindowTitle = "";
+      updateSourceActiveUI();
       renderMicMenu();
       closeAllMenus();
+      persistConfigPatch({ captureSource: "mic", captureWindowPid: null, captureWindowTitle: null });
     });
     micMenu.appendChild(btn);
+  }
+}
+
+function renderWindowMenu() {
+  windowMenu.innerHTML = "";
+  const desktopBtn = document.createElement("button");
+  desktopBtn.type = "button";
+  desktopBtn.className = `popover-item${state.captureSource === "desktop" ? " active" : ""}`;
+  const desktopText = document.createElement("span");
+  desktopText.className = "popover-item-text";
+  desktopText.textContent = "صدای کل دسکتاپ";
+  desktopBtn.appendChild(desktopText);
+  desktopBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    state.captureSource = "desktop";
+    state.captureWindowPid = null;
+    state.captureWindowTitle = "";
+    updateSourceActiveUI();
+    closeAllMenus();
+    persistConfigPatch({ captureSource: "desktop", captureWindowPid: null, captureWindowTitle: null });
+  });
+  windowMenu.appendChild(desktopBtn);
+
+  if (state.windows.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "popover-empty";
+    empty.textContent = "پنجره بازی یافت نشد";
+    windowMenu.appendChild(empty);
+    return;
+  }
+  for (const w of state.windows) {
+    const proc = (w.processName || "").replace(/\.exe$/i, "").trim();
+    const label = proc ? `${proc} — ${w.title}` : w.title;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `popover-item${
+      state.captureSource === "window" && state.captureWindowPid === w.pid ? " active" : ""
+    }`;
+    btn.setAttribute("data-tooltip", label);
+    const text = document.createElement("span");
+    text.className = "popover-item-text";
+    text.textContent = proc || w.title;
+    btn.appendChild(text);
+
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      state.captureSource = "window";
+      state.captureWindowPid = w.pid;
+      state.captureWindowTitle = proc || w.title;
+      updateSourceActiveUI();
+      closeAllMenus();
+      persistConfigPatch({
+        captureSource: "window",
+        captureWindowPid: w.pid,
+        captureWindowTitle: w.title,
+      });
+    });
+    windowMenu.appendChild(btn);
   }
 }
 
@@ -403,7 +505,6 @@ function renderModelMenu() {
   modelMenu.innerHTML = "";
   modelTriggerFlag.innerHTML = "";
   if (state.models.length === 0) {
-    modelTriggerText.textContent = "مدلی نیست";
     modelTrigger.setAttribute("data-tooltip", "هیچ مدل تاییدشده‌ای نصب نیست");
     const empty = document.createElement("div");
     empty.className = "popover-empty";
@@ -420,7 +521,6 @@ function renderModelMenu() {
   if (activeFlag) {
     modelTriggerFlag.appendChild(activeFlag);
   }
-  modelTriggerText.textContent = activeTitle;
   modelTrigger.setAttribute("data-tooltip", `${activeTitle} (${active.filename})`);
 
   for (const m of state.models) {
@@ -446,15 +546,7 @@ function renderModelMenu() {
       state.selectedModel = lang;
       renderModelMenu();
       closeAllMenus();
-      // Persist selected language to config.json so main app & Nava Bar stay in sync.
-      invoke("get_config")
-        .then((cfg) => {
-          if (cfg && cfg.selectedLanguage !== lang) {
-            return invoke("save_config", { config: { ...cfg, selectedLanguage: lang } });
-          }
-          return null;
-        })
-        .catch(() => {});
+      persistConfigPatch({ selectedLanguage: lang });
     });
     modelMenu.appendChild(btn);
   }
@@ -474,6 +566,15 @@ async function loadMics() {
     state.mics = [];
   }
   renderMicMenu();
+}
+
+async function loadWindows() {
+  try {
+    state.windows = (await invoke("list_capturable_windows")) || [];
+  } catch (_err) {
+    state.windows = [];
+  }
+  renderWindowMenu();
 }
 
 async function loadModels() {
@@ -512,25 +613,19 @@ dragHandle.addEventListener("mousedown", async (event) => {
   } catch (_err) {}
 });
 
-dockHandle.addEventListener("mouseenter", () => {
-  expandFromDock();
-});
-
-dockHandle.addEventListener("click", () => {
-  expandFromDock();
-});
-
-appRoot.addEventListener("mouseenter", () => {
-  cancelDockCollapse();
-});
-
-appRoot.addEventListener("mouseleave", () => {
-  scheduleDockCollapse();
-});
+dockHandle.addEventListener("mouseenter", expandFromDock);
+dockHandle.addEventListener("click", expandFromDock);
+appRoot.addEventListener("mouseenter", cancelDockCollapse);
+appRoot.addEventListener("mouseleave", scheduleDockCollapse);
 
 micTrigger.addEventListener("click", (event) => {
   event.stopPropagation();
   toggleMenu(micMenu, micTrigger, loadMics);
+});
+
+windowTrigger.addEventListener("click", (event) => {
+  event.stopPropagation();
+  toggleMenu(windowMenu, windowTrigger, loadWindows);
 });
 
 modelTrigger.addEventListener("click", (event) => {
@@ -541,10 +636,9 @@ modelTrigger.addEventListener("click", (event) => {
 document.addEventListener("click", (event) => {
   if (
     hasOpenMenu() &&
-    !micMenu.contains(event.target) &&
-    !modelMenu.contains(event.target) &&
-    !micTrigger.contains(event.target) &&
-    !modelTrigger.contains(event.target)
+    !allMenus().some(
+      ({ menu, trigger }) => menu.contains(event.target) || trigger.contains(event.target)
+    )
   ) {
     closeAllMenus();
   }
@@ -614,6 +708,7 @@ async function bootstrap() {
     applyBarAppearance(config);
   } catch (_err) {}
 
+  updateSourceActiveUI();
   await Promise.all([loadMics(), loadModels()]);
 
   try {

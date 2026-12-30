@@ -12,12 +12,14 @@ use crate::model_catalog::{self, RemoteCatalogResult};
 use crate::models::{scan_models_in_dir_with_custom, ModelInfo, ModelKind, ModelStatus};
 use crate::stats::{self, AppStats, StatsSummary};
 use crate::storage::{
-    calculate_storage_stats, clear_recordings_in_dir, list_recordings_in_dir, RecordingInfo,
-    StorageStats,
+    calculate_storage_stats, clear_recordings_in_dir, delete_recordings_in_dir,
+    list_recordings_in_dir, RecordingInfo, StorageStats,
 };
 use crate::system_stats::{read_current_stats, SystemStats};
 use crate::typer::{self, CueKind, TargetLockInfo};
-use crate::window_manager::{hide_and_suspend_main_window, minimize_main_window};
+use crate::window_manager::{
+    hide_and_suspend_main_window, minimize_main_window, toggle_maximize_main_window,
+};
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
@@ -88,6 +90,16 @@ pub async fn scan_models(app: AppHandle, state: State<'_, AppState>) -> Result<V
 
 #[tauri::command]
 pub async fn list_installed_asr_models(state: State<'_, AppState>) -> Result<Vec<ModelInfo>, String> {
+    // Serve from cached_models in memory to avoid repeating SHA-256 disk reads (~1 GB I/O).
+    if let Ok(cached) = state.cached_models.lock() {
+        if !cached.is_empty() {
+            return Ok(cached
+                .iter()
+                .filter(|m| m.installed && m.kind == ModelKind::Language && m.status == ModelStatus::Ok)
+                .cloned()
+                .collect());
+        }
+    }
     let dir = config::models_dir();
     let custom_models = state
         .config
@@ -95,14 +107,16 @@ pub async fn list_installed_asr_models(state: State<'_, AppState>) -> Result<Vec
         .map_err(|err| err.to_string())?
         .custom_models
         .clone();
-    tokio::task::spawn_blocking(move || {
-        scan_models_in_dir_with_custom(&dir, &custom_models)
-            .into_iter()
-            .filter(|m| m.installed && m.kind == ModelKind::Language && m.status == ModelStatus::Ok)
-            .collect()
-    })
-    .await
-    .map_err(|err| err.to_string())
+    let all = tokio::task::spawn_blocking(move || scan_models_in_dir_with_custom(&dir, &custom_models))
+        .await
+        .map_err(|err| err.to_string())?;
+    if let Ok(mut cached) = state.cached_models.lock() {
+        *cached = all.clone();
+    }
+    Ok(all
+        .into_iter()
+        .filter(|m| m.installed && m.kind == ModelKind::Language && m.status == ModelStatus::Ok)
+        .collect())
 }
 
 pub const PLAYGROUND_TRANSCRIBE_STAGE_EVENT: &str = "playground-transcribe-stage";
@@ -745,6 +759,11 @@ pub fn minimize_window(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn toggle_maximize_window(app: AppHandle) -> Result<bool, String> {
+    toggle_maximize_main_window(&app).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 pub fn close_to_tray(app: AppHandle) -> Result<(), String> {
     hide_and_suspend_main_window(&app).map_err(|err| err.to_string())
 }
@@ -803,6 +822,14 @@ pub async fn list_recordings() -> Result<Vec<RecordingInfo>, String> {
 pub async fn clear_recordings() -> Result<u64, String> {
     let dir = config::recordings_dir();
     tokio::task::spawn_blocking(move || clear_recordings_in_dir(&dir))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn delete_recordings(paths: Vec<String>) -> Result<u64, String> {
+    let dir = config::recordings_dir();
+    tokio::task::spawn_blocking(move || delete_recordings_in_dir(&dir, &paths))
         .await
         .map_err(|err| err.to_string())?
 }

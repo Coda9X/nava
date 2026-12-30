@@ -14,8 +14,8 @@ pub struct MonitorRect {
 
 pub fn scaled_dimensions(scale_percent: u32) -> (f64, f64) {
     let scale = (scale_percent.clamp(70, 150) as f64) / 100.0;
-    let width = (490.0 * scale).round().clamp(343.0, 735.0);
-    let height = (52.0 * scale).round().clamp(36.0, 78.0);
+    let width = (380.0 * scale).round().clamp(266.0, 570.0);
+    let height = (50.0 * scale).round().clamp(35.0, 75.0);
     (width, height)
 }
 
@@ -455,12 +455,12 @@ mod tests {
     #[test]
     fn scales_dimensions_within_bounds() {
         let (w_min, h_min) = scaled_dimensions(10);
-        assert_eq!((w_min, h_min), (343.0, 36.0));
+        assert_eq!((w_min, h_min), (266.0, 35.0));
 
         let (w_mid, h_mid) = scaled_dimensions(100);
-        assert_eq!((w_mid, h_mid), (490.0, 52.0));
+        assert_eq!((w_mid, h_mid), (380.0, 50.0));
 
         let (w_max, h_max) = scaled_dimensions(300);
-        assert_eq!((w_max, h_max), (735.0, 78.0));
+        assert_eq!((w_max, h_max), (570.0, 75.0));
     }
 }

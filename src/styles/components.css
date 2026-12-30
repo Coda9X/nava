@@ -133,8 +133,8 @@
 .card {
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 18px;
+  border-radius: var(--radius-md);
+  padding: 15px 16px;
   transition: border-color 0.15s;
 }
 
@@ -1247,4 +1247,160 @@ button,
   min-width: 78px;
   text-align: center;
   font-variant-numeric: tabular-nums;
+}
+
+/* Library multi-select batch bar */
+.library-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: var(--radius-md);
+  flex-wrap: wrap;
+}
+
+.library-batch-count {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.row-checkbox {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.btn-danger {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.btn-danger:hover {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+/* Library animated header trash button & counter badge */
+.library-trash-btn {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.library-trash-btn.has-selection {
+  cursor: pointer;
+  color: var(--danger);
+  border-color: var(--danger-soft);
+  background: var(--danger-soft);
+}
+
+.library-trash-btn.has-selection:hover {
+  transform: translateY(-1px) scale(1.05);
+  border-color: var(--danger);
+}
+
+.library-trash-btn.has-selection:active {
+  transform: scale(0.94);
+}
+
+.library-trash-icon {
+  transition: transform 0.18s ease;
+}
+
+.library-trash-btn.has-selection:hover .library-trash-icon {
+  transform: rotate(-8deg);
+}
+
+.library-trash-badge {
+  position: absolute;
+  top: -5px;
+  inset-inline-start: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+/* Settings modular tabs & proportional compact dropdowns */
+.settings-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.settings-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.settings-tab:hover {
+  color: var(--text-primary);
+  background: var(--bg-subtle);
+}
+
+.settings-tab.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.settings-card {
+  padding: 6px 16px;
+}
+
+.nava-select-compact {
+  width: fit-content;
+  min-width: 124px;
+  max-width: 180px;
+  flex-shrink: 0;
+}
+
+.nava-select-compact .nava-select-trigger {
+  min-height: 34px;
+  padding-block: 5px;
+}
+
+.win-btn {
+  width: 32px;
+  height: 28px;
 }

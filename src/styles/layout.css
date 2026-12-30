@@ -29,15 +29,17 @@ body {
 }
 
 .titlebar {
-  height: 44px;
-  min-height: 44px;
+  height: 40px;
+  min-height: 40px;
   background: var(--bg-sidebar);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 14px;
+  padding: 0 10px 0 14px;
   user-select: none;
+  /* Force LTR so Windows controls stay on the RIGHT and brand badge on the LEFT. */
+  direction: ltr;
 }
 
 .titlebar-brand {

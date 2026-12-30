@@ -1,5 +1,4 @@
 #[cfg(not(target_os = "windows"))]
-use enigo::{Direction, Key};
 use enigo::{Enigo, Keyboard, Settings};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
@@ -125,23 +124,24 @@ fn focus_window(hwnd: isize) {
 #[cfg(not(target_os = "windows"))]
 fn focus_window(_hwnd: isize) {}
 
+/// Pure Win32 `SendInput` with `KEYEVENTF_UNICODE` — layout-independent Unicode
+/// keystroke injection for Persian and English. NEVER touches the system clipboard.
 #[cfg(target_os = "windows")]
-fn send_ctrl_v_win32() -> Result<(), String> {
+fn send_unicode_win32(text: &str) -> Result<(), String> {
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-        MAPVK_VK_TO_VSC, VK_CONTROL, VK_V,
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+        KEYEVENTF_UNICODE, VK_CONTROL, VK_MENU, VK_SHIFT,
     };
 
-    let make_key = |vk: u16, keyup: bool| -> INPUT {
-        let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 };
+    let make_vk_up = |vk: u16| -> INPUT {
         INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
                     wVk: vk,
-                    wScan: scan,
-                    dwFlags: if keyup { KEYEVENTF_KEYUP } else { 0 },
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
                     time: 0,
                     dwExtraInfo: 0,
                 },
@@ -149,87 +149,91 @@ fn send_ctrl_v_win32() -> Result<(), String> {
         }
     };
 
-    let inputs = [
-        make_key(VK_CONTROL, false),
-        make_key(VK_V, false),
-        make_key(VK_V, true),
-        make_key(VK_CONTROL, true),
-    ];
-
-    let sent = unsafe {
-        SendInput(
-            inputs.len() as u32,
-            inputs.as_ptr(),
-            std::mem::size_of::<INPUT>() as i32,
-        )
+    let make_unicode_input = |unit: u16, keyup: bool| -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: 0,
+                    wScan: unit,
+                    dwFlags: if keyup {
+                        KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                    } else {
+                        KEYEVENTF_UNICODE
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
     };
-    #[cfg(debug_assertions)]
-    eprintln!("[nava-typer] SendInput Ctrl+V sent={sent}/4");
 
-    if sent != inputs.len() as u32 {
-        let err = unsafe { GetLastError() };
-        return Err(format!(
-            "ارسال کلید Ctrl+V ناموفق بود (sent={sent}/4, Win32 error={err}). ممکن است پنجره هدف با دسترسی Administrator اجرا شده باشد."
-        ));
-    }
-    Ok(())
-}
-
-fn insert_via_clipboard(enigo: &mut Enigo, text: &str) -> Result<(), String> {
-    let mut clipboard = arboard::Clipboard::new()
-        .map_err(|err| format!("خطا در دسترسی به کلیپ‌بورد: {err}"))?;
-    let previous_text = clipboard.get_text().ok();
-    clipboard
-        .set_text(text.to_string())
-        .map_err(|err| format!("خطا در نوشتن متن در کلیپ‌بورد: {err}"))?;
-
-    #[cfg(debug_assertions)]
-    eprintln!("[nava-typer] clipboard set ({} chars)", text.chars().count());
-
-    thread::sleep(Duration::from_millis(35));
-    #[cfg(target_os = "windows")]
-    {
-        let _ = enigo;
-        send_ctrl_v_win32()?;
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        enigo
-            .key(Key::Control, Direction::Press)
-            .map_err(|err| err.to_string())?;
-        enigo
-            .key(Key::Unicode('v'), Direction::Click)
-            .map_err(|err| err.to_string())?;
-        enigo
-            .key(Key::Control, Direction::Release)
-            .map_err(|err| err.to_string())?;
-    }
-
-    // Give Chromium/Electron/Telegram/VS Code time to consume the clipboard before restoring.
-    thread::sleep(Duration::from_millis(250));
-
-    if let Some(prev) = previous_text {
-        let _ = clipboard.set_text(prev);
-    }
-    Ok(())
-}
-
-fn type_text_with_fallback(text: &str) -> Result<(), String> {
-    let mut enigo = Enigo::new(&Settings::default()).map_err(|err| err.to_string())?;
-    if text.is_ascii() {
-        match enigo.text(text) {
-            Ok(()) => {
-                #[cfg(debug_assertions)]
-                eprintln!("[nava-typer] enigo.text succeeded ({} bytes)", text.len());
-                return Ok(());
-            }
-            Err(err) => {
-                #[cfg(debug_assertions)]
-                eprintln!("[nava-typer] enigo.text failed ({err}), falling back to clipboard");
-            }
+    // Release any stuck modifier keys left over from global hotkeys (Ctrl/Alt/Shift).
+    let mut releases = Vec::with_capacity(3);
+    for vk in [VK_CONTROL, VK_MENU, VK_SHIFT] {
+        let state = unsafe { GetAsyncKeyState(vk as i32) };
+        if (state as u16 & 0x8000) != 0 {
+            releases.push(make_vk_up(vk));
         }
     }
-    insert_via_clipboard(&mut enigo, text)
+    if !releases.is_empty() {
+        #[cfg(debug_assertions)]
+        eprintln!("[nava-typer] releasing {} stuck modifier key(s)", releases.len());
+        unsafe {
+            SendInput(
+                releases.len() as u32,
+                releases.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            );
+        }
+    }
+
+    // Encode as UTF-16 so both BMP (Persian/English) and surrogate pairs are injected cleanly.
+    let utf16_units: Vec<u16> = text.encode_utf16().collect();
+    if utf16_units.is_empty() {
+        return Ok(());
+    }
+
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(utf16_units.len() * 2);
+    for unit in utf16_units {
+        inputs.push(make_unicode_input(unit, false));
+        inputs.push(make_unicode_input(unit, true));
+    }
+
+    const CHUNK_SIZE: usize = 64;
+    let input_size = std::mem::size_of::<INPUT>() as i32;
+    let mut total_sent = 0usize;
+
+    for chunk in inputs.chunks(CHUNK_SIZE) {
+        let sent = unsafe { SendInput(chunk.len() as u32, chunk.as_ptr(), input_size) };
+        total_sent += sent as usize;
+        if sent != chunk.len() as u32 {
+            let err = unsafe { GetLastError() };
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "[nava-typer] SendInput Unicode partial/failed: sent={sent}/{} total={total_sent}/{} err={err}",
+                chunk.len(),
+                inputs.len()
+            );
+            return Err(format!(
+                "ارسال مستقیم متن با SendInput ناموفق بود (sent={total_sent}/{}, Win32 error={err}). ممکن است پنجره هدف با دسترسی Administrator اجرا شده باشد.",
+                inputs.len()
+            ));
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    eprintln!(
+        "[nava-typer] SendInput Unicode OK: sent={total_sent}/{}",
+        inputs.len()
+    );
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn send_unicode_win32(text: &str) -> Result<(), String> {
+    let mut enigo = Enigo::new(&Settings::default()).map_err(|err| err.to_string())?;
+    enigo.text(text).map_err(|err| err.to_string())
 }
 
 pub fn insert_unicode_text(
@@ -269,17 +273,17 @@ pub fn insert_unicode_text(
             .unwrap_or(false);
         if !same_window {
             focus_window(locked_hwnd);
-            thread::sleep(Duration::from_millis(60));
+            thread::sleep(Duration::from_millis(30));
             switched_focus = true;
         }
     }
 
-    let result = type_text_with_fallback(&format!("{clean} "));
+    let result = send_unicode_win32(&format!("{clean} "));
 
     if switched_focus {
         if let Some((prev_hwnd, _)) = previous_fg {
             if is_window_valid(prev_hwnd) {
-                thread::sleep(Duration::from_millis(35));
+                thread::sleep(Duration::from_millis(20));
                 focus_window(prev_hwnd);
             }
         }

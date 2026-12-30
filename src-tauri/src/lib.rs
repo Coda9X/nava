@@ -166,6 +166,7 @@ pub fn run() {
             commands::list_capturable_windows,
             commands::list_recordings,
             commands::clear_recordings,
+            commands::delete_recordings,
             commands::set_mic_gain,
             commands::set_mic_monitor,
             commands::get_logical_cpu_count,
@@ -186,6 +187,7 @@ pub fn run() {
             commands::get_models_dir,
             commands::get_app_version,
             commands::minimize_window,
+            commands::toggle_maximize_window,
             commands::close_to_tray,
             commands::check_for_updates,
         ])

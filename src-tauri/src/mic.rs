@@ -221,6 +221,7 @@ fn handle_session_events(
     events: Vec<tinyasr::Event>,
     language: &str,
     type_output: bool,
+    type_tx: Option<&mpsc::Sender<String>>,
     total_words: &mut u64,
     last_target: &mut String,
 ) {
@@ -271,26 +272,31 @@ fn handle_session_events(
                         "[nava-dictation] commit (type_output=true): words={word_count} chars={}",
                         text.chars().count()
                     );
-                    let state = app.state::<AppState>();
-                    let locked = state.typer.lock().ok().and_then(|t| t.locked());
-                    match typer::insert_unicode_text(&text, locked) {
-                        Ok(InsertOutcome::Inserted { target_title }) => {
-                            *total_words = total_words.saturating_add(word_count);
-                            if !target_title.is_empty() {
-                                *last_target = target_title;
+                    if let Some(tx) = type_tx {
+                        let _ = tx.send(text);
+                        *total_words = total_words.saturating_add(word_count);
+                    } else {
+                        let state = app.state::<AppState>();
+                        let locked = state.typer.lock().ok().and_then(|t| t.locked());
+                        match typer::insert_unicode_text(&text, locked) {
+                            Ok(InsertOutcome::Inserted { target_title }) => {
+                                *total_words = total_words.saturating_add(word_count);
+                                if !target_title.is_empty() {
+                                    *last_target = target_title;
+                                }
                             }
-                        }
-                        Ok(InsertOutcome::LockedWindowClosed) => {
-                            if let Ok(mut t) = state.typer.lock() {
-                                t.unlock();
+                            Ok(InsertOutcome::LockedWindowClosed) => {
+                                if let Ok(mut t) = state.typer.lock() {
+                                    t.unlock();
+                                }
+                                let _ = app.emit(
+                                    DICTATION_ALERT_EVENT,
+                                    "پنجره قفل‌شده بسته شده است؛ قفل لغو شد.",
+                                );
                             }
-                            let _ = app.emit(
-                                DICTATION_ALERT_EVENT,
-                                "پنجره قفل‌شده بسته شده است؛ قفل لغو شد.",
-                            );
-                        }
-                        Err(err) => {
-                            let _ = app.emit(DICTATION_ALERT_EVENT, err);
+                            Err(err) => {
+                                let _ = app.emit(DICTATION_ALERT_EVENT, err);
+                            }
                         }
                     }
                     continue;
@@ -574,12 +580,43 @@ pub fn start_dictation_loop(
 
         let lang_norm = language.trim().to_lowercase();
         let langs = [lang_norm.as_str()];
+        // Use fast greedy decode (beam=1) for real-time Nava Bar typing so phrases land faster.
         let session_opts = tinyasr::Options {
-            beam: 2,
+            beam: if type_output { 1 } else { 2 },
             low_cpu: false,
             ..Default::default()
         };
         let mut session = tinyasr::Session::new(&models, &langs, session_opts);
+
+        // Decouple Win32 SendInput typing from the audio/ASR thread so audio never stalls.
+        let type_tx: Option<mpsc::Sender<String>> = if type_output {
+            let (ttx, trx) = mpsc::channel::<String>();
+            let app_for_typer = app.clone();
+            thread::spawn(move || {
+                while let Ok(text) = trx.recv() {
+                    let state = app_for_typer.state::<AppState>();
+                    let locked = state.typer.lock().ok().and_then(|t| t.locked());
+                    match typer::insert_unicode_text(&text, locked) {
+                        Ok(InsertOutcome::Inserted { .. }) => {}
+                        Ok(InsertOutcome::LockedWindowClosed) => {
+                            if let Ok(mut t) = state.typer.lock() {
+                                t.unlock();
+                            }
+                            let _ = app_for_typer.emit(
+                                DICTATION_ALERT_EVENT,
+                                "پنجره قفل‌شده بسته شده است؛ قفل لغو شد.",
+                            );
+                        }
+                        Err(err) => {
+                            let _ = app_for_typer.emit(DICTATION_ALERT_EVENT, err);
+                        }
+                    }
+                }
+            });
+            Some(ttx)
+        } else {
+            None
+        };
 
         let started_at = Instant::now();
         let mut last_level_emit = Instant::now();
@@ -648,7 +685,7 @@ pub fn start_dictation_loop(
         } else {
             None
         };
-        const PUSH_FRAME_SAMPLES: usize = 1280;
+        let push_frame_samples: usize = if type_output { 640 } else { 1280 };
 
         while !stop_clone.load(Ordering::SeqCst) {
             match rx.recv() {
@@ -672,20 +709,21 @@ pub fn start_dictation_loop(
                         last_level_emit = Instant::now();
                     }
                     if resampler.push_into(&chunk, &mut samples_16k_buf).is_ok() {
-                        while samples_16k_buf.len() >= PUSH_FRAME_SAMPLES {
+                        while samples_16k_buf.len() >= push_frame_samples {
                             if let Some(rec) = recorder.as_mut() {
-                                rec.push_f32(&samples_16k_buf[..PUSH_FRAME_SAMPLES]);
+                                rec.push_f32(&samples_16k_buf[..push_frame_samples]);
                             }
                             if let Some(srec) = session_recorder.as_mut() {
-                                srec.push_f32(&samples_16k_buf[..PUSH_FRAME_SAMPLES]);
+                                srec.push_f32(&samples_16k_buf[..push_frame_samples]);
                             }
-                            let events = session.push(&samples_16k_buf[..PUSH_FRAME_SAMPLES]);
-                            samples_16k_buf.drain(..PUSH_FRAME_SAMPLES);
+                            let events = session.push(&samples_16k_buf[..push_frame_samples]);
+                            samples_16k_buf.drain(..push_frame_samples);
                             handle_session_events(
                                 &app,
                                 events,
                                 &lang_norm,
                                 type_output,
+                                type_tx.as_ref(),
                                 &mut total_words,
                                 &mut last_target,
                             );
@@ -713,6 +751,7 @@ pub fn start_dictation_loop(
                 events,
                 &lang_norm,
                 type_output,
+                type_tx.as_ref(),
                 &mut total_words,
                 &mut last_target,
             );
@@ -729,9 +768,11 @@ pub fn start_dictation_loop(
             finish_events,
             &lang_norm,
             type_output,
+            type_tx.as_ref(),
             &mut total_words,
             &mut last_target,
         );
+        drop(type_tx);
 
         let _ = app.emit(
             PLAYGROUND_PARTIAL_EVENT,
