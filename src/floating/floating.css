@@ -22,6 +22,7 @@ body,
 
 #app {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   padding: 2px;
@@ -29,6 +30,24 @@ body,
 
 #app.dock-collapsed {
   padding: 0;
+}
+
+.bar-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.bar-stage.menu-open-up {
+  justify-content: flex-end;
+}
+
+.bar-stage.menu-open-down {
+  justify-content: flex-start;
 }
 
 .dock-handle {
@@ -51,7 +70,9 @@ body,
   position: relative;
   width: fit-content;
   max-width: 100%;
-  height: calc(100% - 2px);
+  height: calc(48px * var(--bar-scale));
+  max-height: 100%;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: calc(5px * var(--bar-scale));
@@ -152,12 +173,6 @@ body,
   transition: transform 0.08s linear, opacity 0.08s linear;
 }
 
-.popover-wrapper {
-  position: relative;
-  flex-shrink: 1;
-  min-width: 0;
-}
-
 .popover-trigger {
   height: calc(28px * var(--bar-scale));
   max-width: calc(132px * var(--bar-scale));
@@ -168,20 +183,44 @@ body,
   color: var(--text-primary);
   font-family: inherit;
   font-size: calc(11px * var(--bar-scale));
-  padding: 0 calc(9px * var(--bar-scale));
+  padding-block: 0;
+  padding-inline-start: calc(9px * var(--bar-scale));
+  padding-inline-end: calc(10px * var(--bar-scale));
   cursor: pointer;
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: calc(5px * var(--bar-scale));
+  flex-shrink: 1;
+  min-width: 0;
   transition: border-color 0.15s;
 }
 
-.popover-trigger:hover {
-  border-color: var(--border-strong);
+.popover-trigger:hover,
+.popover-trigger.is-open {
+  border-color: var(--accent);
+}
+
+.popover-trigger.is-open .popover-chevron {
+  transform: rotate(180deg);
 }
 
 .model-trigger {
-  max-width: calc(96px * var(--bar-scale));
-  min-width: calc(56px * var(--bar-scale));
+  max-width: calc(112px * var(--bar-scale));
+  min-width: calc(66px * var(--bar-scale));
+}
+
+.popover-flag-slot {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.popover-flag {
+  width: 18px;
+  height: 12px;
+  background-size: 18px auto;
+  border-radius: 2px;
 }
 
 .popover-text {
@@ -189,21 +228,33 @@ body,
   text-overflow: ellipsis;
   white-space: nowrap;
   display: block;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   text-align: right;
+}
+
+.popover-chevron {
+  width: calc(12px * var(--bar-scale));
+  height: calc(12px * var(--bar-scale));
+  flex-shrink: 0;
+  stroke: var(--text-secondary);
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.15s ease;
 }
 
 .popover-menu {
   position: fixed;
-  bottom: calc(100% + 6px);
-  min-width: 170px;
-  max-width: 260px;
-  max-height: 180px;
+  min-width: 180px;
+  max-width: 280px;
+  max-height: 184px;
   overflow-y: auto;
   background: var(--bg-card);
   border: 1px solid var(--border-strong);
   border-radius: 10px;
-  padding: 4px;
+  padding: 5px;
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
   display: none;
   flex-direction: column;
@@ -224,10 +275,20 @@ body,
   font-size: 11.5px;
   padding: 6px 9px;
   border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   text-align: right;
   cursor: pointer;
-  white-space: normal;
-  word-break: break-word;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.popover-item-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
 }
 
 .popover-item:hover {
@@ -237,6 +298,14 @@ body,
 .popover-item.active {
   background: var(--accent-soft);
   color: var(--accent);
+  font-weight: 600;
+}
+
+.popover-empty {
+  padding: 8px 10px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: right;
 }
 
 .icon {
@@ -247,4 +316,25 @@ body,
   stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+/* Custom themed tooltip (replaces native OS title popups) */
+.nava-tooltip {
+  position: fixed;
+  z-index: 10000;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 10.5px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  white-space: nowrap;
+}
+
+.nava-tooltip.show {
+  opacity: 1;
 }

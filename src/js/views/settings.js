@@ -1,3 +1,5 @@
+import { createCustomDropdown } from "../components/dropdown.js";
+
 export function renderSettingsView(
   container,
   {
@@ -74,11 +76,7 @@ export function renderSettingsView(
           <div class="row-title">بازه بررسی خودکار آپدیت</div>
           <div class="page-subtitle">بررسی بی‌صدا در پس‌زمینه با تایم‌اوت ۱۰ ثانیه</div>
         </div>
-        <select class="text-input select-input" id="settingsUpdateInterval" style="max-width:180px">
-          <option value="off" ${cfg.updateCheckInterval === "off" ? "selected" : ""}>خاموش</option>
-          <option value="hourly" ${cfg.updateCheckInterval === "hourly" ? "selected" : ""}>ساعتی</option>
-          <option value="daily" ${(cfg.updateCheckInterval || "daily") === "daily" ? "selected" : ""}>روزانه</option>
-        </select>
+        <div id="settingsUpdateIntervalMount" style="width:180px"></div>
       </div>
       <div class="setting-row">
         <div>
@@ -180,10 +178,7 @@ export function renderSettingsView(
           <div class="row-title">حالت قرارگیری</div>
           <div class="page-subtitle">شناور آزاد یا چسبیدن خودکار به لبه صفحه</div>
         </div>
-        <select class="text-input select-input" id="fbModeSelect" style="max-width:200px">
-          <option value="free" ${fb.mode === "free" ? "selected" : ""}>شناور آزاد</option>
-          <option value="dock" ${fb.mode === "dock" ? "selected" : ""}>چسبیدن به لبه صفحه</option>
-        </select>
+        <div id="fbModeSelectMount" style="width:200px"></div>
       </div>
       <div class="setting-row">
         <div>
@@ -230,11 +225,18 @@ export function renderSettingsView(
     .querySelector("#btnClearRecordings")
     .addEventListener("click", onClearRecordings);
 
-  container
-    .querySelector("#settingsUpdateInterval")
-    .addEventListener("change", (e) => {
-      onConfigChange({ updateCheckInterval: e.target.value });
-    });
+  createCustomDropdown(container.querySelector("#settingsUpdateIntervalMount"), {
+    id: "settingsUpdateInterval",
+    value: cfg.updateCheckInterval || "daily",
+    options: [
+      { value: "off", label: "خاموش" },
+      { value: "hourly", label: "ساعتی" },
+      { value: "daily", label: "روزانه" },
+    ],
+    onChange: (value) => {
+      onConfigChange({ updateCheckInterval: value });
+    },
+  });
 
   const gainSlider = container.querySelector("#settingsMicGainSlider");
   const gainVal = container.querySelector("#settingsMicGainValue");
@@ -296,9 +298,17 @@ export function renderSettingsView(
     onFloatingChange({ soundEnabled: floatingBar.soundEnabled });
   });
 
-  container.querySelector("#fbModeSelect").addEventListener("change", (e) => {
-    floatingBar.mode = e.target.value;
-    onFloatingChange({ mode: e.target.value });
+  createCustomDropdown(container.querySelector("#fbModeSelectMount"), {
+    id: "fbModeSelect",
+    value: fb.mode || "free",
+    options: [
+      { value: "free", label: "شناور آزاد" },
+      { value: "dock", label: "چسبیدن به لبه صفحه" },
+    ],
+    onChange: (value) => {
+      floatingBar.mode = value;
+      onFloatingChange({ mode: value });
+    },
   });
 
   const clamp = (value, min, max, fallback) => {

@@ -49,8 +49,7 @@ pub fn is_hardened_for_app(app: &tauri::AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-pub fn apply_hardening(window: &tauri::WebviewWindow, disabled: bool) {
-    let block = cfg!(feature = "hardened") || disabled;
+pub fn apply_hardening(window: &tauri::WebviewWindow) {
     #[cfg(target_os = "windows")]
     {
         let _ = window.with_webview(move |webview| {
@@ -60,7 +59,6 @@ pub fn apply_hardening(window: &tauri::WebviewWindow, disabled: bool) {
                 let controller = webview.controller();
                 if let Ok(core) = controller.CoreWebView2() {
                     if let Ok(settings) = core.Settings() {
-                        // let allow = !block;
                         let _ = settings.SetAreDevToolsEnabled(false);
                         let _ = settings.SetAreDefaultContextMenusEnabled(false);
                         if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
@@ -72,7 +70,7 @@ pub fn apply_hardening(window: &tauri::WebviewWindow, disabled: bool) {
         });
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = block;
+    let _ = window;
 }
 
 pub fn run_model_validator_cli(path_str: &str, kind: &str) -> Result<(), String> {
@@ -156,6 +154,8 @@ pub fn run() {
             commands::save_floating_position,
             commands::snap_floating_to_edge,
             commands::set_floating_dock_collapsed,
+            commands::set_floating_menu_expanded,
+            commands::save_session_audio_as,
             commands::download_silero_vad,
             commands::export_diagnostic_report,
             commands::get_loopback_capabilities,

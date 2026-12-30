@@ -57,6 +57,50 @@ fn write_wav_header(file: &mut File, data_bytes: u32) -> std::io::Result<()> {
 }
 
 impl WavRecorder {
+    pub fn create_at_path(path: &Path) -> std::io::Result<Self> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut file = File::create(path)?;
+        write_wav_header(&mut file, 0)?;
+        Ok(Self {
+            file,
+            data_bytes: 0,
+            path: path.to_path_buf(),
+        })
+    }
+
+    pub fn create_session_wav(dir: &Path) -> std::io::Result<Self> {
+        fs::create_dir_all(dir)?;
+        // Best-effort cleanup of older session WAV files (ignore locked ones on Windows).
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    let is_session = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.starts_with("playground-session-") && n.ends_with(".wav"))
+                        .unwrap_or(false);
+                    if is_session {
+                        let _ = fs::remove_file(&p);
+                    }
+                }
+            }
+        }
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = dir.join(format!("playground-session-{nanos}.wav"));
+        Self::create_at_path(&path)
+    }
+
+    #[allow(dead_code)]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn create_in_dir(dir: &Path, language: &str) -> std::io::Result<Self> {
         fs::create_dir_all(dir)?;
         let clean_lang: String = language
@@ -126,6 +170,27 @@ mod tests {
         assert_eq!(&bytes[8..12], b"WAVE");
         assert_eq!(&bytes[36..40], b"data");
         assert_eq!(bytes.len(), 44 + 8);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn creates_session_wav_with_rotated_name() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("nava_session_test_{stamp}"));
+        let mut rec = WavRecorder::create_session_wav(&dir).unwrap();
+        rec.push_f32(&[0.1, -0.1, 0.2]);
+        let path = rec.finish();
+        assert!(path.exists());
+        assert!(path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap()
+            .starts_with("playground-session-"));
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(bytes.len(), 44 + 6);
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -152,7 +152,7 @@ pub fn create_floating_window(app: &AppHandle, cfg: &FloatingBarConfig) -> tauri
     }
 
     if let Some(existing) = app.get_webview_window(FLOATING_WINDOW_LABEL) {
-        crate::apply_hardening(&existing, hardened);
+        crate::apply_hardening(&existing);
         let _ = existing.set_size(PhysicalSize::new(width as u32, height as u32));
         let _ = existing.set_position(PhysicalPosition::new(x, y));
         let _ = existing.show();
@@ -179,7 +179,7 @@ pub fn create_floating_window(app: &AppHandle, cfg: &FloatingBarConfig) -> tauri
     .position(x as f64, y as f64)
     .build()?;
 
-    crate::apply_hardening(&window, hardened);
+    crate::apply_hardening(&window);
     apply_no_activate_style(&window);
     Ok(())
 }
@@ -321,6 +321,64 @@ pub fn set_dock_collapsed_bounds(
     }
     apply_no_activate_style(&window);
     Some(detected_edge.to_string())
+}
+
+use std::sync::Mutex;
+
+static PRE_EXPAND_BOUNDS: Mutex<Option<(i32, i32, u32, u32)>> = Mutex::new(None);
+
+pub fn set_menu_expanded_bounds(
+    app: &AppHandle,
+    cfg: &FloatingBarConfig,
+    expanded: bool,
+    extra_height: u32,
+) -> Option<String> {
+    let window = app.get_webview_window(FLOATING_WINDOW_LABEL)?;
+    let (base_w, base_h) = scaled_dimensions(cfg.scale_percent);
+    let fw_u = base_w as u32;
+    let fh_u = base_h as u32;
+    let pos = window.outer_position().ok()?;
+    let current_size = window.outer_size().ok()?;
+    let monitors = collect_monitors(app);
+    let monitor = find_monitor_for_point(pos.x, pos.y, &monitors)?;
+    let scale_factor = window.scale_factor().unwrap_or(1.0);
+    let extra_px = ((extra_height.clamp(120, 320) as f64) * scale_factor).round() as u32;
+
+    if expanded {
+        if let Ok(mut guard) = PRE_EXPAND_BOUNDS.lock() {
+            if guard.is_none() {
+                *guard = Some((pos.x, pos.y, current_size.width, current_size.height));
+            }
+        }
+        let (orig_x, orig_y, _orig_w, orig_h) = PRE_EXPAND_BOUNDS
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .unwrap_or((pos.x, pos.y, fw_u, fh_u));
+        let bar_center_y = orig_y + (orig_h as i32) / 2;
+        let monitor_mid_y = monitor.y + (monitor.height as i32) / 2;
+        let open_down = bar_center_y < monitor_mid_y;
+        let next_h = fh_u + extra_px;
+        let next_y = if open_down {
+            orig_y
+        } else {
+            (orig_y + orig_h as i32 - next_h as i32).max(monitor.y)
+        };
+        let _ = window.set_size(PhysicalSize::new(fw_u, next_h));
+        let _ = window.set_position(PhysicalPosition::new(orig_x, next_y));
+        apply_no_activate_style(&window);
+        Some(if open_down { "down" } else { "up" }.to_string())
+    } else {
+        let saved = PRE_EXPAND_BOUNDS.lock().ok().and_then(|mut g| g.take());
+        if let Some((orig_x, orig_y, orig_w, orig_h)) = saved {
+            let _ = window.set_size(PhysicalSize::new(orig_w, orig_h));
+            let _ = window.set_position(PhysicalPosition::new(orig_x, orig_y));
+        } else {
+            let _ = window.set_size(PhysicalSize::new(fw_u, fh_u));
+        }
+        apply_no_activate_style(&window);
+        Some("closed".to_string())
+    }
 }
 
 #[cfg(test)]

@@ -13,15 +13,19 @@ import {
   updateDashboardStorage,
 } from "./views/dashboard.js";
 import {
+  appendPlaygroundLiveWords,
+  releasePlaygroundSessionAudio,
   renderPlaygroundEmpty,
   renderPlaygroundError,
   renderPlaygroundLoading,
   renderPlaygroundResult,
   renderPlaygroundView,
+  resetPlaygroundLiveTranscript,
   resetPlaygroundTranscribeButton,
   setPlaygroundLiveError,
+  setPlaygroundSessionAudio,
+  updatePlaygroundCapturableWindows,
   updatePlaygroundLivePartial,
-  updatePlaygroundLiveWords,
   updatePlaygroundLoadingStage,
   updatePlaygroundLoopbackCapabilities,
   updatePlaygroundMicLevel,
@@ -80,6 +84,8 @@ const appState = {
     cpuThreads: 2,
     memoryLimitMb: 512,
     captureSource: "mic",
+    captureWindowPid: null,
+    captureWindowTitle: null,
     disableDevtools: false,
     customModels: [],
     floatingBar: {
@@ -271,12 +277,13 @@ async function handleTogglePlaygroundStream({ language, deviceName }) {
         return;
       }
       setPlaygroundLiveError("");
+      // Release any previous session <audio> handle before starting a new recording on Windows.
+      releasePlaygroundSessionAudio();
       appState.streamWords = [];
       appState.streamText = "";
       appState.streamDurationMs = 0;
       appState.lastTranscriptText = "";
-      updatePlaygroundLiveWords([]);
-      updatePlaygroundLivePartial("", true);
+      resetPlaygroundLiveTranscript(true);
       await ipc.startPlaygroundStream({ deviceName, language });
       appState.streamRecording = true;
       updatePlaygroundStreamState(true);
@@ -297,8 +304,24 @@ function handleClearLiveTranscript() {
   appState.streamDurationMs = 0;
   appState.lastTranscriptText = "";
   setPlaygroundLiveError("");
-  updatePlaygroundLiveWords([]);
-  updatePlaygroundLivePartial("", appState.streamRecording);
+  releasePlaygroundSessionAudio();
+  resetPlaygroundLiveTranscript(appState.streamRecording);
+}
+
+async function handleDownloadSessionAudio(sourcePath) {
+  if (!sourcePath) {
+    return;
+  }
+  try {
+    const destPath = await ipc.pickSaveWavPath("nava-session.wav");
+    if (!destPath) {
+      return;
+    }
+    await ipc.saveSessionAudioAs({ sourcePath, destPath });
+    showToast("فایل صوتی جلسه با موفقیت ذخیره شد.");
+  } catch (err) {
+    showToast(typeof err === "string" ? err : "خطا در ذخیره فایل صوتی جلسه.");
+  }
 }
 
 async function handleDownloadSileroVad() {
@@ -711,7 +734,29 @@ async function bootstrap() {
     },
     onToggleStream: handleTogglePlaygroundStream,
     onDownloadVad: handleDownloadSileroVad,
-    onCaptureSourceChange: (source) => handleConfigChange({ captureSource: source }),
+    onRefreshWindows: async () => {
+      try {
+        const list = (await ipc.listCapturableWindows()) || [];
+        updatePlaygroundCapturableWindows(list);
+        return list;
+      } catch (_err) {
+        return [];
+      }
+    },
+    onDownloadSessionAudio: handleDownloadSessionAudio,
+    onCaptureSourceChange: (source, winInfo) => {
+      const next = {
+        captureSource: source,
+        captureWindowPid: winInfo ? winInfo.pid : null,
+        captureWindowTitle: winInfo ? winInfo.title : null,
+      };
+      updatePlaygroundLoopbackCapabilities(
+        appState.loopbackCaps,
+        next.captureSource,
+        next.captureWindowPid
+      );
+      handleConfigChange(next);
+    },
   });
   renderLibraryView(document.getElementById("view-library"), {
     onRefresh: refreshLibraryRecordings,
@@ -747,7 +792,8 @@ async function bootstrap() {
   });
   updatePlaygroundLoopbackCapabilities(
     appState.loopbackCaps,
-    appState.config.captureSource
+    appState.config.captureSource,
+    appState.config.captureWindowPid ?? null
   );
   scheduleUpdateChecks();
   renderStatsView(document.getElementById("view-stats"), {
@@ -828,6 +874,17 @@ async function bootstrap() {
     updatePlaygroundLoadingStage(payload);
   });
 
+  await listenEvent("playground-session-audio", (event) => {
+    const payload = event.payload;
+    if (!payload || !payload.path) {
+      return;
+    }
+    const url = ipc.convertFileSrc(payload.path);
+    if (url) {
+      setPlaygroundSessionAudio(payload.path, url, payload.durationMs || 0);
+    }
+  });
+
   await listenEvent("playground-transcript", (event) => {
     const chunk = event.payload;
     if (!chunk || !chunk.text) {
@@ -868,7 +925,13 @@ async function bootstrap() {
         .join(" ");
     }
     appState.lastTranscriptText = appState.streamText;
-    updatePlaygroundLiveWords(appState.streamWords);
+    if (fresh.length > 0) {
+      appendPlaygroundLiveWords(fresh);
+    } else if (chunk.text) {
+      appendPlaygroundLiveWords([
+        { word: chunk.text, startMs: appState.streamDurationMs, endMs: appState.streamDurationMs, join: false },
+      ]);
+    }
     updatePlaygroundLivePartial("", appState.streamRecording);
   });
 

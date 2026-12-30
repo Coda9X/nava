@@ -17,7 +17,7 @@ use crate::storage::{
 };
 use crate::system_stats::{read_current_stats, SystemStats};
 use crate::typer::{self, CueKind, TargetLockInfo};
-use crate::window_manager::{destroy_main_window, minimize_main_window};
+use crate::window_manager::{hide_and_suspend_main_window, minimize_main_window};
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
@@ -453,6 +453,31 @@ pub async fn set_floating_dock_collapsed(
 }
 
 #[tauri::command]
+pub async fn set_floating_menu_expanded(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    expanded: bool,
+    extra_height: Option<u32>,
+) -> Result<Option<String>, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|err| err.to_string())?
+        .floating_bar
+        .clone();
+    let extra = extra_height.unwrap_or(210);
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = app_clone.run_on_main_thread(move || {
+            let res = floating_window::set_menu_expanded_bounds(&app, &cfg, expanded, extra);
+            let _ = tx.send(res);
+        });
+    });
+    Ok(rx.await.unwrap_or(None))
+}
+
+#[tauri::command]
 pub fn save_floating_position(
     state: State<'_, AppState>,
     x: i32,
@@ -664,12 +689,11 @@ pub fn save_config(
     *guard = saved.clone();
     drop(guard);
 
-    let hardened = cfg!(feature = "hardened") || saved.disable_devtools;
     if let Some(main_win) = app.get_webview_window(crate::window_manager::MAIN_WINDOW_LABEL) {
-        crate::apply_hardening(&main_win, hardened);
+        crate::apply_hardening(&main_win);
     }
     if let Some(float_win) = app.get_webview_window(FLOATING_WINDOW_LABEL) {
-        crate::apply_hardening(&float_win, hardened);
+        crate::apply_hardening(&float_win);
         let _ = app.emit_to(FLOATING_WINDOW_LABEL, FLOATING_CONFIG_UPDATED_EVENT, &saved);
     }
     Ok(saved)
@@ -692,7 +716,22 @@ pub fn minimize_window(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub fn close_to_tray(app: AppHandle) -> Result<(), String> {
-    destroy_main_window(&app).map_err(|err| err.to_string())
+    hide_and_suspend_main_window(&app).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn save_session_audio_as(source_path: String, dest_path: String) -> Result<(), String> {
+    let src = std::path::PathBuf::from(source_path);
+    let dst = std::path::PathBuf::from(dest_path);
+    if !src.is_file() {
+        return Err("فایل صوتی جلسه یافت نشد.".to_string());
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    std::fs::copy(&src, &dst)
+        .map(|_| ())
+        .map_err(|err| format!("خطا در ذخیره فایل صوتی: {err}"))
 }
 
 #[tauri::command]

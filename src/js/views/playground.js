@@ -1,4 +1,8 @@
 import { renderIcon } from "../icons.js";
+import { createCustomDropdown } from "../components/dropdown.js";
+
+const PLAY_SVG = `<svg class="icon" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>`;
+const PAUSE_SVG = `<svg class="icon" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>`;
 
 function formatDurationMs(ms) {
   const value = Math.max(0, Number(ms) || 0);
@@ -6,6 +10,13 @@ function formatDurationMs(ms) {
     return `${value} ms`;
   }
   return `${(value / 1000).toFixed(2)} s`;
+}
+
+function formatClock(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 function fileBaseName(filePath) {
@@ -16,9 +27,257 @@ function fileBaseName(filePath) {
   return parts[parts.length - 1] || filePath;
 }
 
-export function renderPlaygroundView(
-  container,
-  {
+const dropdowns = {
+  fileModel: null,
+  streamModel: null,
+  captureSource: null,
+  mic: null,
+};
+
+let capturableWindowsCache = [];
+let currentLoopbackCaps = null;
+let currentCaptureSource = "mic";
+let currentCaptureWindowPid = null;
+
+// Live transcript append-only state (low CPU/RAM)
+let liveWordMeta = [];
+let renderedWordCount = 0;
+let activeWordEl = null;
+let activeWordIndex = -1;
+let pendingPartialText = "";
+let pendingFlushRaf = null;
+let lastTimeUpdateMs = 0;
+let currentSessionAudioPath = "";
+let currentSessionAudioUrl = "";
+let callbacksRef = null;
+
+function buildCaptureSourceOptions() {
+  const items = [
+    { value: "mic", label: "میکروفون" },
+    { value: "desktop", label: "صدای کل دسکتاپ (All Desktop)" },
+    { value: "window", label: "پنجره مشخص (بازخورد به دسکتاپ)" },
+  ];
+  if (capturableWindowsCache.length > 0) {
+    items.push({ type: "group", label: "پنجره‌های باز فعلی" });
+    for (const win of capturableWindowsCache) {
+      const proc = win.processName ? `${win.processName} — ` : "";
+      const fullLabel = `${proc}${win.title}`;
+      items.push({
+        value: `win:${win.pid}:${win.hwnd}`,
+        label: win.title,
+        subtext: win.processName ? `${win.processName} (PID ${win.pid})` : `PID ${win.pid}`,
+        tooltip: fullLabel,
+        indent: true,
+        windowInfo: win,
+      });
+    }
+  } else {
+    items.push({ type: "group", label: "پنجره‌های باز فعلی" });
+    items.push({
+      value: "__no_windows__",
+      label: "پنجره بازی یافت نشد",
+      disabled: true,
+      indent: true,
+    });
+  }
+  return items;
+}
+
+function getSelectedSourceDropdownValue() {
+  if (currentCaptureSource === "window" && currentCaptureWindowPid != null) {
+    const match = capturableWindowsCache.find((w) => w.pid === currentCaptureWindowPid);
+    if (match) {
+      return `win:${match.pid}:${match.hwnd}`;
+    }
+  }
+  return currentCaptureSource || "mic";
+}
+
+function refreshCaptureSourceDropdown() {
+  if (!dropdowns.captureSource) {
+    return;
+  }
+  dropdowns.captureSource.setOptions(
+    buildCaptureSourceOptions(),
+    getSelectedSourceDropdownValue()
+  );
+}
+
+function findWordIndexAtMs(targetMs) {
+  let lo = 0;
+  let hi = liveWordMeta.length - 1;
+  let ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const w = liveWordMeta[mid];
+    if (w.startMs <= targetMs) {
+      ans = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (ans >= 0 && targetMs <= liveWordMeta[ans].endMs + 250) {
+    return ans;
+  }
+  return ans;
+}
+
+function setActiveWordIndex(index) {
+  if (index === activeWordIndex) {
+    return;
+  }
+  if (activeWordEl) {
+    activeWordEl.classList.remove("is-active");
+    activeWordEl = null;
+  }
+  activeWordIndex = index;
+  if (index < 0) {
+    return;
+  }
+  const container = document.getElementById("playgroundLiveTranscript");
+  if (!container) {
+    return;
+  }
+  const nextEl = container.querySelector(`[data-word-index="${index}"]`);
+  if (nextEl) {
+    nextEl.classList.add("is-active");
+    activeWordEl = nextEl;
+  }
+}
+
+function flushLiveTranscriptDom() {
+  pendingFlushRaf = null;
+  const container = document.getElementById("playgroundLiveTranscript");
+  const tailEl = document.getElementById("playgroundLivePartialTail");
+  const placeholderEl = document.getElementById("playgroundLivePlaceholder");
+  const countBadge = document.getElementById("liveWordCountBadge");
+  if (countBadge) {
+    countBadge.textContent = `${liveWordMeta.length} کلمه`;
+  }
+  if (!container || !tailEl) {
+    return;
+  }
+
+  if (liveWordMeta.length > renderedWordCount) {
+    if (placeholderEl) {
+      placeholderEl.classList.add("hidden");
+    }
+    const frag = document.createDocumentFragment();
+    for (let i = renderedWordCount; i < liveWordMeta.length; i += 1) {
+      const w = liveWordMeta[i];
+      if (!w.word) {
+        continue;
+      }
+      if (i > 0 && !w.join) {
+        frag.appendChild(document.createTextNode(" "));
+      }
+      const span = document.createElement("span");
+      span.className = "live-word";
+      span.dataset.wordIndex = String(i);
+      span.dataset.startMs = String(w.startMs);
+      span.dataset.endMs = String(w.endMs);
+      span.textContent = w.word;
+      frag.appendChild(span);
+    }
+    container.insertBefore(frag, tailEl);
+    renderedWordCount = liveWordMeta.length;
+  }
+
+  if (pendingPartialText) {
+    if (placeholderEl) {
+      placeholderEl.classList.add("hidden");
+    }
+    const needsSpace = renderedWordCount > 0 ? " " : "";
+    tailEl.textContent = `${needsSpace}${pendingPartialText}`;
+  } else {
+    tailEl.textContent = "";
+    if (placeholderEl && liveWordMeta.length === 0) {
+      placeholderEl.classList.remove("hidden");
+    }
+  }
+
+  container.scrollTop = container.scrollHeight;
+}
+
+function scheduleLiveFlush() {
+  if (pendingFlushRaf != null) {
+    return;
+  }
+  pendingFlushRaf = requestAnimationFrame(flushLiveTranscriptDom);
+}
+
+function updatePlayerControlsUI() {
+  const player = document.getElementById("playgroundAudioPlayer");
+  const playBtn = document.getElementById("btnSessionAudioPlay");
+  const slider = document.getElementById("sessionAudioSeek");
+  const downloadBtn = document.getElementById("btnSessionAudioDownload");
+  const audio = document.getElementById("playgroundSessionAudio");
+  const hasAudio = Boolean(currentSessionAudioUrl);
+
+  if (player) {
+    player.classList.toggle("is-empty", !hasAudio);
+  }
+  if (playBtn) {
+    playBtn.disabled = !hasAudio;
+    playBtn.innerHTML = audio && !audio.paused ? PAUSE_SVG : PLAY_SVG;
+  }
+  if (slider) {
+    slider.disabled = !hasAudio;
+  }
+  if (downloadBtn) {
+    downloadBtn.disabled = !currentSessionAudioPath;
+  }
+}
+
+export function releasePlaygroundSessionAudio() {
+  const audio = document.getElementById("playgroundSessionAudio");
+  const slider = document.getElementById("sessionAudioSeek");
+  const timeLabel = document.getElementById("sessionAudioTime");
+  if (audio) {
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+  }
+  currentSessionAudioPath = "";
+  currentSessionAudioUrl = "";
+  setActiveWordIndex(-1);
+  if (slider) {
+    slider.value = "0";
+    slider.max = "1";
+  }
+  if (timeLabel) {
+    timeLabel.textContent = "00:00 / 00:00";
+  }
+  updatePlayerControlsUI();
+}
+
+export function setPlaygroundSessionAudio(filePath, fileUrl, durationMs = 0) {
+  const audio = document.getElementById("playgroundSessionAudio");
+  const slider = document.getElementById("sessionAudioSeek");
+  const timeLabel = document.getElementById("sessionAudioTime");
+  if (!audio || !filePath || !fileUrl) {
+    releasePlaygroundSessionAudio();
+    return;
+  }
+  currentSessionAudioPath = filePath;
+  currentSessionAudioUrl = fileUrl;
+  audio.src = fileUrl;
+  audio.load();
+  const estSec = Math.max(0, Number(durationMs) / 1000 || 0);
+  if (slider) {
+    slider.value = "0";
+    slider.max = String(Math.max(1, estSec));
+  }
+  if (timeLabel) {
+    timeLabel.textContent = `00:00 / ${formatClock(estSec)}`;
+  }
+  updatePlayerControlsUI();
+}
+
+export function renderPlaygroundView(container, callbacks) {
+  callbacksRef = callbacks;
+  const {
     onSelectFile,
     onTranscribe,
     onCopyText,
@@ -27,8 +286,10 @@ export function renderPlaygroundView(
     onToggleStream,
     onDownloadVad,
     onCaptureSourceChange,
-  }
-) {
+    onRefreshWindows,
+    onDownloadSessionAudio,
+  } = callbacks;
+
   container.innerHTML = `
     <div class="page-header">
       <div>
@@ -51,8 +312,8 @@ export function renderPlaygroundView(
 
     <div class="card playground-controls" id="playgroundFileControls">
       <div class="field-group">
-        <label class="field-label" for="playgroundModelSelect">مدل زبان</label>
-        <select class="text-input select-input" id="playgroundModelSelect"></select>
+        <label class="field-label">مدل زبان</label>
+        <div id="playgroundModelSelectMount"></div>
       </div>
 
       <div class="field-group">
@@ -84,22 +345,18 @@ export function renderPlaygroundView(
 
     <div class="card playground-controls hidden" id="playgroundStreamControls">
       <div class="field-group">
-        <label class="field-label" for="playgroundStreamModelSelect">مدل زبان</label>
-        <select class="text-input select-input" id="playgroundStreamModelSelect"></select>
+        <label class="field-label">مدل زبان</label>
+        <div id="playgroundStreamModelSelectMount"></div>
       </div>
 
       <div class="field-group">
-        <label class="field-label" for="playgroundCaptureSource">منبع ضبط</label>
-        <select class="text-input select-input" id="playgroundCaptureSource">
-          <option value="mic">میکروفون</option>
-          <option value="desktop">صدای کل دسکتاپ (All Desktop)</option>
-          <option value="window" id="playgroundWindowSourceOpt">پنجره مشخص</option>
-        </select>
+        <label class="field-label">منبع ضبط</label>
+        <div id="playgroundCaptureSourceMount"></div>
       </div>
 
       <div class="field-group">
-        <label class="field-label" for="playgroundMicSelect">میکروفون ورودی</label>
-        <select class="text-input select-input" id="playgroundMicSelect"></select>
+        <label class="field-label">میکروفون ورودی</label>
+        <div id="playgroundMicSelectMount"></div>
       </div>
 
       <div class="playground-submit">
@@ -139,18 +396,84 @@ export function renderPlaygroundView(
         </div>
       </div>
       <div class="live-error-banner hidden" id="playgroundLiveError"></div>
-      <div class="live-partial-box" id="playgroundLivePartial">در حال انتظار برای شروع صحبت...</div>
-      <div class="section-title timestamp-heading">
-        <span>کلمات نهایی‌شده و زمان‌بندی</span>
-        <span class="timing-inspector" id="liveTimingInspector">روی یک کلمه کلیک کنید</span>
+      <div class="live-transcript-box" id="playgroundLiveTranscript">
+        <span class="live-placeholder" id="playgroundLivePlaceholder">در حال انتظار برای شروع صحبت...</span><span class="live-partial-tail" id="playgroundLivePartialTail"></span>
       </div>
-      <div class="words-grid live-words-scroll" id="playgroundLiveWords">
-        <p class="page-subtitle">هنوز کلمه‌ای نهایی نشده است.</p>
+
+      <div class="session-audio-player is-empty" id="playgroundAudioPlayer">
+        <audio id="playgroundSessionAudio" preload="metadata"></audio>
+        <button class="audio-play-btn" id="btnSessionAudioPlay" type="button" disabled data-tooltip="پخش / توقف صدای جلسه">
+          ${PLAY_SVG}
+        </button>
+        <input class="audio-seek-slider" id="sessionAudioSeek" type="range" min="0" max="1" step="0.05" value="0" disabled>
+        <span class="audio-time-label" id="sessionAudioTime">00:00 / 00:00</span>
+        <button class="btn btn-sm" id="btnSessionAudioDownload" type="button" disabled data-tooltip="دانلود فایل WAV جلسه">
+          ${renderIcon("download")}
+          <span>دانلود WAV</span>
+        </button>
       </div>
     </div>
 
     <div class="card" id="playgroundOutputCard"></div>
   `;
+
+  dropdowns.fileModel = createCustomDropdown(
+    container.querySelector("#playgroundModelSelectMount"),
+    {
+      id: "playgroundModelSelect",
+      placeholder: "مدل تاییدشده‌ای نصب نیست",
+      disabled: true,
+    }
+  );
+
+  dropdowns.streamModel = createCustomDropdown(
+    container.querySelector("#playgroundStreamModelSelectMount"),
+    {
+      id: "playgroundStreamModelSelect",
+      placeholder: "مدل تاییدشده‌ای نصب نیست",
+      disabled: true,
+    }
+  );
+
+  dropdowns.captureSource = createCustomDropdown(
+    container.querySelector("#playgroundCaptureSourceMount"),
+    {
+      id: "playgroundCaptureSource",
+      value: currentCaptureSource,
+      options: buildCaptureSourceOptions(),
+      onOpen: async () => {
+        if (onRefreshWindows) {
+          const list = await onRefreshWindows();
+          capturableWindowsCache = Array.isArray(list) ? list : [];
+          refreshCaptureSourceDropdown();
+        }
+      },
+      onChange: (value, item) => {
+        if (String(value).startsWith("win:") && item?.windowInfo) {
+          currentCaptureSource = "window";
+          currentCaptureWindowPid = item.windowInfo.pid;
+          if (onCaptureSourceChange) {
+            onCaptureSourceChange("window", item.windowInfo);
+          }
+        } else {
+          currentCaptureSource = value;
+          currentCaptureWindowPid = null;
+          if (onCaptureSourceChange) {
+            onCaptureSourceChange(value, null);
+          }
+        }
+      },
+    }
+  );
+
+  dropdowns.mic = createCustomDropdown(
+    container.querySelector("#playgroundMicSelectMount"),
+    {
+      id: "playgroundMicSelect",
+      placeholder: "میکروفونی یافت نشد",
+      disabled: true,
+    }
+  );
 
   const modeFileBtn = container.querySelector("#modeFileBtn");
   const modeStreamBtn = container.querySelector("#modeStreamBtn");
@@ -183,29 +506,94 @@ export function renderPlaygroundView(
   container.querySelector("#playgroundDownloadVadBtn").addEventListener("click", onDownloadVad);
   container.querySelector("#btnCopyLiveTranscript").addEventListener("click", onCopyText);
   container.querySelector("#btnClearLiveTranscript").addEventListener("click", onClearLive);
-  container
-    .querySelector("#playgroundCaptureSource")
-    .addEventListener("change", (event) => {
-      if (onCaptureSourceChange) {
-        onCaptureSourceChange(event.target.value);
-      }
-    });
+
+  // Single delegated click listener for word-timestamp seeking
+  const transcriptBox = container.querySelector("#playgroundLiveTranscript");
+  const audioEl = container.querySelector("#playgroundSessionAudio");
+  const playBtn = container.querySelector("#btnSessionAudioPlay");
+  const seekSlider = container.querySelector("#sessionAudioSeek");
+  const timeLabel = container.querySelector("#sessionAudioTime");
+  const downloadBtn = container.querySelector("#btnSessionAudioDownload");
+
+  transcriptBox.addEventListener("click", (event) => {
+    const wordEl = event.target.closest("[data-start-ms]");
+    if (!wordEl) {
+      return;
+    }
+    const idx = Number(wordEl.dataset.wordIndex);
+    const startMs = Number(wordEl.dataset.startMs) || 0;
+    setActiveWordIndex(Number.isFinite(idx) ? idx : -1);
+    if (audioEl && currentSessionAudioUrl) {
+      audioEl.currentTime = Math.max(0, startMs / 1000);
+      audioEl.play().catch(() => {});
+      updatePlayerControlsUI();
+    }
+  });
+
+  playBtn.addEventListener("click", () => {
+    if (!audioEl || !currentSessionAudioUrl) {
+      return;
+    }
+    if (audioEl.paused) {
+      audioEl.play().catch(() => {});
+    } else {
+      audioEl.pause();
+    }
+    updatePlayerControlsUI();
+  });
+
+  seekSlider.addEventListener("input", () => {
+    if (!audioEl || !currentSessionAudioUrl) {
+      return;
+    }
+    const targetSec = Number(seekSlider.value) || 0;
+    audioEl.currentTime = targetSec;
+    setActiveWordIndex(findWordIndexAtMs(targetSec * 1000));
+  });
+
+  audioEl.addEventListener("loadedmetadata", () => {
+    const dur = Number.isFinite(audioEl.duration) ? audioEl.duration : 0;
+    seekSlider.max = String(Math.max(1, dur));
+    timeLabel.textContent = `${formatClock(audioEl.currentTime)} / ${formatClock(dur)}`;
+  });
+
+  audioEl.addEventListener("timeupdate", () => {
+    const now = performance.now();
+    if (now - lastTimeUpdateMs < 90) {
+      return;
+    }
+    lastTimeUpdateMs = now;
+    const cur = audioEl.currentTime || 0;
+    const dur = Number.isFinite(audioEl.duration) ? audioEl.duration : 0;
+    seekSlider.value = String(cur);
+    timeLabel.textContent = `${formatClock(cur)} / ${formatClock(dur)}`;
+    if (!audioEl.paused && liveWordMeta.length > 0) {
+      setActiveWordIndex(findWordIndexAtMs(cur * 1000));
+    }
+  });
+
+  audioEl.addEventListener("play", updatePlayerControlsUI);
+  audioEl.addEventListener("pause", updatePlayerControlsUI);
+  audioEl.addEventListener("ended", updatePlayerControlsUI);
+
+  downloadBtn.addEventListener("click", () => {
+    if (currentSessionAudioPath && onDownloadSessionAudio) {
+      onDownloadSessionAudio(currentSessionAudioPath);
+    }
+  });
 
   container.querySelector("#btnPickAudio").addEventListener("click", onSelectFile);
   container.querySelector("#btnTranscribe").addEventListener("click", () => {
-    const select = container.querySelector("#playgroundModelSelect");
     const bypassCheckbox = container.querySelector("#playgroundBypassCheckbox");
     onTranscribe({
-      language: select ? select.value : "",
+      language: dropdowns.fileModel ? dropdowns.fileModel.value : "",
       bypassConversion: Boolean(bypassCheckbox && bypassCheckbox.checked),
     });
   });
   container.querySelector("#btnStreamToggle").addEventListener("click", () => {
-    const modelSel = container.querySelector("#playgroundStreamModelSelect");
-    const micSel = container.querySelector("#playgroundMicSelect");
     onToggleStream({
-      language: modelSel ? modelSel.value : "",
-      deviceName: micSel && micSel.value ? micSel.value : null,
+      language: dropdowns.streamModel ? dropdowns.streamModel.value : "",
+      deviceName: dropdowns.mic && dropdowns.mic.value ? dropdowns.mic.value : null,
     });
   });
   container.addEventListener("click", (event) => {
@@ -220,20 +608,24 @@ export function renderPlaygroundView(
   });
 }
 
-export function updatePlaygroundLoopbackCapabilities(caps, selectedSource) {
-  const select = document.getElementById("playgroundCaptureSource");
-  const windowOpt = document.getElementById("playgroundWindowSourceOpt");
+export function updatePlaygroundLoopbackCapabilities(caps, selectedSource, selectedWindowPid = null) {
+  currentLoopbackCaps = caps || null;
+  if (selectedSource) {
+    currentCaptureSource = selectedSource;
+  }
+  if (selectedWindowPid !== undefined) {
+    currentCaptureWindowPid = selectedWindowPid;
+  }
+  refreshCaptureSourceDropdown();
   const noticeRow = document.getElementById("playgroundLoopbackNotice");
   const noticeText = document.getElementById("playgroundLoopbackNoticeText");
-  if (select && selectedSource) {
-    select.value = selectedSource;
-  }
-  if (windowOpt && caps) {
-    windowOpt.disabled = !caps.perWindowSupported;
-  }
   if (noticeRow && noticeText) {
-    if (caps && caps.notice) {
-      noticeText.textContent = caps.notice;
+    if (currentLoopbackCaps && currentLoopbackCaps.notice) {
+      noticeText.textContent = currentLoopbackCaps.notice;
+      noticeRow.classList.remove("hidden");
+    } else if (currentCaptureSource === "window") {
+      noticeText.textContent =
+        "پنجره مشخص انتخاب شد؛ در حال حاضر ضبط صوت با fallback ایمن از صدای کل دسکتاپ انجام می‌شود.";
       noticeRow.classList.remove("hidden");
     } else {
       noticeRow.classList.add("hidden");
@@ -241,19 +633,21 @@ export function updatePlaygroundLoopbackCapabilities(caps, selectedSource) {
   }
 }
 
+export function updatePlaygroundCapturableWindows(windows) {
+  capturableWindowsCache = Array.isArray(windows) ? windows : [];
+  refreshCaptureSourceDropdown();
+}
+
 export function updatePlaygroundModels(models, selectedLanguage) {
-  const selects = [
-    document.getElementById("playgroundModelSelect"),
-    document.getElementById("playgroundStreamModelSelect"),
-  ].filter(Boolean);
   const transcribeBtn = document.getElementById("btnTranscribe");
   const streamBtn = document.getElementById("btnStreamToggle");
-
   const list = models || [];
+
   if (list.length === 0) {
-    selects.forEach((select) => {
-      select.innerHTML = '<option value="">مدل تاییدشده‌ای نصب نیست</option>';
-      select.disabled = true;
+    [dropdowns.fileModel, dropdowns.streamModel].filter(Boolean).forEach((dd) => {
+      dd.setPlaceholder("مدل تاییدشده‌ای نصب نیست");
+      dd.setOptions([], "");
+      dd.disabled = true;
     });
     if (transcribeBtn) {
       transcribeBtn.disabled = true;
@@ -264,23 +658,24 @@ export function updatePlaygroundModels(models, selectedLanguage) {
     return;
   }
 
-  const options = list
-    .map((model) => {
-      const label =
-        model.nameFa === model.nameEn
-          ? model.nameEn
-          : `${model.nameFa} (${model.nameEn})`;
-      const langValue = model.code.split("-")[0];
-      return `<option value="${langValue}">${label} — ${model.filename}</option>`;
-    })
-    .join("");
+  const options = list.map((model) => {
+    const label =
+      model.nameFa === model.nameEn
+        ? model.nameEn
+        : `${model.nameFa} (${model.nameEn})`;
+    const langValue = model.code.split("-")[0];
+    return {
+      value: langValue,
+      label,
+      subtext: model.filename,
+      flag: langValue,
+      tooltip: `${label} — ${model.filename}`,
+    };
+  });
 
-  selects.forEach((select) => {
-    select.disabled = false;
-    select.innerHTML = options;
-    if (selectedLanguage) {
-      select.value = selectedLanguage;
-    }
+  [dropdowns.fileModel, dropdowns.streamModel].filter(Boolean).forEach((dd) => {
+    dd.disabled = false;
+    dd.setOptions(options, selectedLanguage || dd.value || options[0].value);
   });
   if (streamBtn) {
     streamBtn.disabled = false;
@@ -288,34 +683,40 @@ export function updatePlaygroundModels(models, selectedLanguage) {
 }
 
 export function updatePlaygroundMics(devices) {
-  const select = document.getElementById("playgroundMicSelect");
-  if (!select) {
+  const dd = dropdowns.mic;
+  if (!dd) {
     return;
   }
   const list = devices || [];
   if (list.length === 0) {
-    select.innerHTML = '<option value="">میکروفونی یافت نشد</option>';
-    select.disabled = true;
+    dd.setPlaceholder("میکروفونی یافت نشد");
+    dd.setOptions([], "");
+    dd.disabled = true;
     return;
   }
-  select.disabled = false;
-  select.innerHTML = list
-    .map(
-      (d) =>
-        `<option value="${d.name}" ${d.isDefault ? "selected" : ""}>${d.name}</option>`
-    )
-    .join("");
+  const options = list.map((d) => ({
+    value: d.name,
+    label: d.name,
+    tooltip: d.name,
+  }));
+  const defaultDev = list.find((d) => d.isDefault) || list[0];
+  dd.disabled = false;
+  dd.setOptions(options, dd.value || defaultDev.name);
 }
 
 export function updatePlaygroundStreamState(recording) {
   const label = document.getElementById("btnStreamLabel");
   const stateLabel = document.getElementById("playgroundStreamStateLabel");
   const levelBar = document.getElementById("playgroundLevelBar");
+  const transcriptBox = document.getElementById("playgroundLiveTranscript");
   if (label) {
     label.textContent = recording ? "توقف استریم" : "شروع استریم";
   }
   if (stateLabel) {
     stateLabel.textContent = recording ? "در حال شنیدن..." : "آماده";
+  }
+  if (transcriptBox) {
+    transcriptBox.classList.toggle("is-listening", Boolean(recording));
   }
   if (!recording && levelBar) {
     levelBar.style.width = "0%";
@@ -355,68 +756,52 @@ export function setPlaygroundLiveError(message) {
   el.classList.remove("hidden");
 }
 
-export function updatePlaygroundLivePartial(text, recording) {
-  const el = document.getElementById("playgroundLivePartial");
-  if (!el) {
-    return;
+export function resetPlaygroundLiveTranscript(recording = false) {
+  liveWordMeta = [];
+  renderedWordCount = 0;
+  pendingPartialText = "";
+  setActiveWordIndex(-1);
+  if (pendingFlushRaf != null) {
+    cancelAnimationFrame(pendingFlushRaf);
+    pendingFlushRaf = null;
   }
-  const clean = (text || "").trim();
-  if (clean) {
-    el.textContent = clean;
-    el.classList.add("has-text");
-    el.scrollTop = el.scrollHeight;
-  } else {
-    el.classList.remove("has-text");
-    el.textContent = recording
-      ? "در حال شنیدن... صحبت کنید"
-      : "در حال انتظار برای شروع صحبت...";
+  const container = document.getElementById("playgroundLiveTranscript");
+  if (container) {
+    container.innerHTML = `<span class="live-placeholder" id="playgroundLivePlaceholder">${
+      recording ? "در حال شنیدن... صحبت کنید" : "در حال انتظار برای شروع صحبت..."
+    }</span><span class="live-partial-tail" id="playgroundLivePartialTail"></span>`;
+  }
+  const countBadge = document.getElementById("liveWordCountBadge");
+  if (countBadge) {
+    countBadge.textContent = "0 کلمه";
   }
 }
 
-export function updatePlaygroundLiveWords(words) {
-  const grid = document.getElementById("playgroundLiveWords");
-  const countBadge = document.getElementById("liveWordCountBadge");
-  const inspector = document.getElementById("liveTimingInspector");
-  const list = words || [];
-  if (countBadge) {
-    countBadge.textContent = `${list.length} کلمه`;
+export function updatePlaygroundLivePartial(text, recording) {
+  pendingPartialText = (text || "").trim();
+  const placeholder = document.getElementById("playgroundLivePlaceholder");
+  if (placeholder && liveWordMeta.length === 0 && !pendingPartialText) {
+    placeholder.textContent = recording
+      ? "در حال شنیدن... صحبت کنید"
+      : "در حال انتظار برای شروع صحبت...";
   }
-  if (!grid) {
+  scheduleLiveFlush();
+}
+
+export function appendPlaygroundLiveWords(newWords) {
+  if (!Array.isArray(newWords) || newWords.length === 0) {
     return;
   }
-  if (list.length === 0) {
-    grid.innerHTML = '<p class="page-subtitle">هنوز کلمه‌ای نهایی نشده است.</p>';
-    return;
-  }
-  grid.innerHTML = list
-    .map(
-      (w, index) => `
-        <button
-          class="word-chip"
-          type="button"
-          data-live-word-index="${index}"
-          data-start-ms="${w.startMs}"
-          data-end-ms="${w.endMs}"
-        >
-          <span class="word-text">${w.word}</span>
-          <span class="word-time">${w.startMs}–${w.endMs} ms</span>
-        </button>
-      `
-    )
-    .join("");
-  grid.scrollTop = grid.scrollHeight;
-  grid.querySelectorAll(".word-chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      grid.querySelectorAll(".word-chip").forEach((c) => c.classList.remove("active"));
-      chip.classList.add("active");
-      const startMs = chip.dataset.startMs;
-      const endMs = chip.dataset.endMs;
-      const wordText = chip.querySelector(".word-text")?.textContent || "";
-      if (inspector) {
-        inspector.textContent = `${wordText}: ${startMs} ms – ${endMs} ms`;
-      }
+  for (const w of newWords) {
+    liveWordMeta.push({
+      word: w.word || "",
+      startMs: Number(w.startMs) || 0,
+      endMs: Number(w.endMs) || 0,
+      join: Boolean(w.join),
     });
-  });
+  }
+  pendingPartialText = "";
+  scheduleLiveFlush();
 }
 
 export function updatePlaygroundMicLevel(level) {
@@ -432,7 +817,7 @@ export function updatePlaygroundSelectedFile(filePath, hasModels) {
   const transcribeBtn = document.getElementById("btnTranscribe");
   if (pill) {
     pill.textContent = filePath ? fileBaseName(filePath) : "فایلی انتخاب نشده است";
-    pill.title = filePath || "";
+    pill.setAttribute("data-tooltip", filePath || "");
     pill.classList.toggle("selected", Boolean(filePath));
   }
   if (transcribeBtn) {

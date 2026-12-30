@@ -24,6 +24,14 @@ pub const DICTATION_STATE_EVENT: &str = "dictation-state";
 pub const DICTATION_ALERT_EVENT: &str = "dictation-alert";
 pub const PLAYGROUND_PARTIAL_EVENT: &str = "playground-partial";
 pub const PLAYGROUND_TRANSCRIPT_EVENT: &str = "playground-transcript";
+pub const PLAYGROUND_SESSION_AUDIO_EVENT: &str = "playground-session-audio";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionAudioPayload {
+    pub path: String,
+    pub duration_ms: u64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -335,13 +343,13 @@ pub fn start_dictation_loop(
 
     let (device, default_cfg) = match capture_source.as_str() {
         "window" => {
-            let caps = loopback::capabilities();
-            if !caps.per_window_supported {
-                return Err(caps.notice.unwrap_or_else(|| {
-                    "در این نسخه ویندوز، ضبط صدای یک پنجره مشخص پشتیبانی نمی‌شود؛ فقط صدای کل دسکتاپ در دسترس است."
-                        .to_string()
-                }));
-            }
+            // Note: cpal 0.15 default_output_device captures all desktop audio.
+            // Per-process loopback (AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK) is not yet wired,
+            // so we gracefully fall back to default desktop loopback and notify the UI.
+            let _ = app.emit(
+                DICTATION_ALERT_EVENT,
+                "ضبط اختصاصی یک پنجره هنوز با COM Process Loopback متصل نشده است؛ صدای کل دسکتاپ ضبط می‌شود.",
+            );
             let dev = loopback::find_default_loopback_device()?;
             let cfg = dev
                 .default_output_config()
@@ -558,6 +566,11 @@ pub fn start_dictation_loop(
         } else {
             None
         };
+        let mut session_recorder = if !type_output {
+            WavRecorder::create_session_wav(&config::sessions_dir()).ok()
+        } else {
+            None
+        };
         let mut monitor_tx: Option<mpsc::Sender<Vec<f32>>> = None;
         let _monitor_stream = if is_mic_source && monitor_flag.load(Ordering::Relaxed) {
             let (mtx, mrx) = mpsc::channel::<Vec<f32>>();
@@ -637,6 +650,9 @@ pub fn start_dictation_loop(
                             if let Some(rec) = recorder.as_mut() {
                                 rec.push_f32(&samples_16k_buf[..PUSH_FRAME_SAMPLES]);
                             }
+                            if let Some(srec) = session_recorder.as_mut() {
+                                srec.push_f32(&samples_16k_buf[..PUSH_FRAME_SAMPLES]);
+                            }
                             let events = session.push(&samples_16k_buf[..PUSH_FRAME_SAMPLES]);
                             samples_16k_buf.drain(..PUSH_FRAME_SAMPLES);
                             handle_session_events(
@@ -661,6 +677,9 @@ pub fn start_dictation_loop(
             if let Some(rec) = recorder.as_mut() {
                 rec.push_f32(&samples_16k_buf);
             }
+            if let Some(srec) = session_recorder.as_mut() {
+                srec.push_f32(&samples_16k_buf);
+            }
             let events = session.push(&samples_16k_buf);
             samples_16k_buf.clear();
             handle_session_events(
@@ -676,6 +695,7 @@ pub fn start_dictation_loop(
         if let Some(rec) = recorder.take() {
             let _ = rec.finish();
         }
+        let session_wav_path = session_recorder.take().map(|rec| rec.finish());
 
         let finish_events = session.finish();
         handle_session_events(
@@ -697,6 +717,15 @@ pub fn start_dictation_loop(
         );
 
         let duration_ms = started_at.elapsed().as_millis() as u64;
+        if let Some(path) = session_wav_path {
+            let _ = app.emit(
+                PLAYGROUND_SESSION_AUDIO_EVENT,
+                SessionAudioPayload {
+                    path: path.to_string_lossy().to_string(),
+                    duration_ms,
+                },
+            );
+        }
         let _ = app.emit(AUDIO_LEVEL_EVENT, 0.0f32);
         recording_flag.store(false, Ordering::SeqCst);
 

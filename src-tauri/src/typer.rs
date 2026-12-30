@@ -67,11 +67,18 @@ pub enum InsertOutcome {
 
 #[cfg(target_os = "windows")]
 pub fn foreground_window_info() -> Option<(isize, String)> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    };
 
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
+            return None;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == std::process::id() {
             return None;
         }
         let mut buffer = [0u16; 256];
@@ -81,7 +88,11 @@ pub fn foreground_window_info() -> Option<(isize, String)> {
         } else {
             "Active Window".to_string()
         };
-        Some((hwnd as isize, title))
+        let trimmed = title.trim();
+        if trimmed == "Nava" || trimmed == "Nava Bar" {
+            return None;
+        }
+        Some((hwnd as isize, trimmed.to_string()))
     }
 }
 

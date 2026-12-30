@@ -1,3 +1,6 @@
+import { resolveFlagCode } from "../js/flags.js";
+import { installCustomTooltips } from "../js/components/tooltip.js";
+
 const core = window.__TAURI__?.core;
 const eventApi = window.__TAURI__?.event;
 const windowApi = window.__TAURI__?.window;
@@ -10,6 +13,7 @@ async function invoke(cmd, args = {}) {
 }
 
 const appRoot = document.getElementById("app");
+const barStage = document.getElementById("barStage");
 const dockHandle = document.getElementById("dockHandle");
 const barEl = document.getElementById("floatingBar");
 const barAlert = document.getElementById("barAlert");
@@ -23,8 +27,11 @@ const micTrigger = document.getElementById("micTrigger");
 const micTriggerText = document.getElementById("micTriggerText");
 const micMenu = document.getElementById("micMenu");
 const modelTrigger = document.getElementById("modelTrigger");
+const modelTriggerFlag = document.getElementById("modelTriggerFlag");
 const modelTriggerText = document.getElementById("modelTriggerText");
 const modelMenu = document.getElementById("modelMenu");
+
+const MENU_EXTRA_HEIGHT = 200;
 
 const state = {
   recording: false,
@@ -33,6 +40,7 @@ const state = {
   mode: "free",
   dockEdge: null,
   dockCollapsed: false,
+  menuExpanded: false,
   selectedMic: null,
   selectedModel: "",
   mics: [],
@@ -40,6 +48,17 @@ const state = {
   alertTimer: null,
   collapseTimer: null,
 };
+
+function clearBarAlert() {
+  if (!barAlert) {
+    return;
+  }
+  barAlert.classList.add("hidden");
+  if (state.alertTimer) {
+    clearTimeout(state.alertTimer);
+    state.alertTimer = null;
+  }
+}
 
 function showBarAlert(message) {
   if (!barAlert) {
@@ -50,7 +69,7 @@ function showBarAlert(message) {
     return;
   }
   barAlert.textContent = text;
-  barAlert.title = text;
+  barAlert.setAttribute("data-tooltip", text);
   barAlert.classList.remove("hidden");
   if (state.alertTimer) {
     clearTimeout(state.alertTimer);
@@ -62,13 +81,7 @@ function showBarAlert(message) {
 }
 
 if (barAlert) {
-  barAlert.addEventListener("click", () => {
-    barAlert.classList.add("hidden");
-    if (state.alertTimer) {
-      clearTimeout(state.alertTimer);
-      state.alertTimer = null;
-    }
-  });
+  barAlert.addEventListener("click", clearBarAlert);
 }
 
 function hasOpenMenu() {
@@ -80,6 +93,86 @@ function cancelDockCollapse() {
     clearTimeout(state.collapseTimer);
     state.collapseTimer = null;
   }
+}
+
+async function restoreWindowHeight() {
+  if (!state.menuExpanded) {
+    return;
+  }
+  state.menuExpanded = false;
+  barStage.classList.remove("menu-open-up", "menu-open-down");
+  try {
+    await invoke("set_floating_menu_expanded", {
+      expanded: false,
+      extraHeight: MENU_EXTRA_HEIGHT,
+    });
+  } catch (_err) {}
+}
+
+async function closeAllMenus() {
+  micMenu.classList.remove("open");
+  modelMenu.classList.remove("open");
+  micTrigger.classList.remove("is-open");
+  modelTrigger.classList.remove("is-open");
+  await restoreWindowHeight();
+}
+
+function positionMenu(menu, trigger, direction) {
+  const triggerRect = trigger.getBoundingClientRect();
+  const barRect = barEl.getBoundingClientRect();
+  const maxW = Math.max(180, Math.min(280, window.innerWidth - 12));
+  menu.style.maxWidth = `${maxW}px`;
+  const desiredLeft = Math.max(6, Math.min(window.innerWidth - maxW - 6, triggerRect.left));
+  menu.style.left = `${desiredLeft}px`;
+  menu.style.right = "auto";
+  if (direction === "down") {
+    menu.style.top = `${barRect.bottom + 6}px`;
+    menu.style.bottom = "auto";
+  } else {
+    menu.style.bottom = `${window.innerHeight - barRect.top + 6}px`;
+    menu.style.top = "auto";
+  }
+}
+
+async function toggleMenu(menu, trigger, refreshFn) {
+  const isOpen = menu.classList.contains("open");
+  if (isOpen) {
+    await closeAllMenus();
+    return;
+  }
+  // Close sibling menu cleanly without collapsing the window twice
+  micMenu.classList.remove("open");
+  modelMenu.classList.remove("open");
+  micTrigger.classList.remove("is-open");
+  modelTrigger.classList.remove("is-open");
+
+  if (refreshFn) {
+    await refreshFn();
+  }
+
+  let direction = "up";
+  if (!state.menuExpanded) {
+    try {
+      const res = await invoke("set_floating_menu_expanded", {
+        expanded: true,
+        extraHeight: MENU_EXTRA_HEIGHT,
+      });
+      if (res === "down" || res === "up") {
+        direction = res;
+      }
+      state.menuExpanded = true;
+    } catch (_err) {}
+  }
+
+  barStage.classList.toggle("menu-open-up", direction === "up");
+  barStage.classList.toggle("menu-open-down", direction === "down");
+
+  // Wait one frame for layout to reflect expanded window bounds
+  requestAnimationFrame(() => {
+    positionMenu(menu, trigger, direction);
+    menu.classList.add("open");
+    trigger.classList.add("is-open");
+  });
 }
 
 async function expandFromDock() {
@@ -106,8 +199,8 @@ async function collapseToDock() {
   if (state.mode !== "dock" || state.recording || hasOpenMenu() || state.dockCollapsed) {
     return;
   }
+  await closeAllMenus();
   state.dockCollapsed = true;
-  closeAllMenus();
   barEl.classList.add("hidden");
   dockHandle.classList.remove("hidden");
   appRoot.classList.add("dock-collapsed");
@@ -132,21 +225,6 @@ function scheduleDockCollapse() {
   }, 280);
 }
 
-function closeAllMenus() {
-  micMenu.classList.remove("open");
-  modelMenu.classList.remove("open");
-}
-
-function toggleMenu(menu, trigger) {
-  const isOpen = menu.classList.contains("open");
-  closeAllMenus();
-  if (!isOpen) {
-    const rect = trigger.getBoundingClientRect();
-    menu.style.left = `${Math.max(4, rect.left)}px`;
-    menu.classList.add("open");
-  }
-}
-
 function applyHardeningGuard(enabled) {
   window.__navaHardened = Boolean(enabled);
 }
@@ -164,6 +242,11 @@ window.addEventListener(
 window.addEventListener(
   "keydown",
   (event) => {
+    if (event.key === "Escape" && hasOpenMenu()) {
+      event.preventDefault();
+      closeAllMenus();
+      return;
+    }
     if (!window.__navaHardened) {
       return;
     }
@@ -179,6 +262,12 @@ window.addEventListener(
   },
   { capture: true }
 );
+
+window.addEventListener("blur", () => {
+  if (hasOpenMenu() || state.menuExpanded) {
+    closeAllMenus();
+  }
+});
 
 function applyBarAppearance(config) {
   applyHardeningGuard(config?.disableDevtools);
@@ -203,6 +292,10 @@ function applyBarAppearance(config) {
 function updateRecordUI(recording) {
   state.recording = Boolean(recording);
   btnRecord.classList.toggle("recording", state.recording);
+  btnRecord.setAttribute(
+    "data-tooltip",
+    state.recording ? "توقف دیکته" : "شروع دیکته"
+  );
   if (!state.recording && pulseRing) {
     pulseRing.style.opacity = "0";
     pulseRing.style.transform = "scale(0.9)";
@@ -212,21 +305,43 @@ function updateRecordUI(recording) {
 function updateMuteUI(muted) {
   state.muted = Boolean(muted);
   btnMute.classList.toggle("muted", state.muted);
+  btnMute.setAttribute(
+    "data-tooltip",
+    state.muted ? "وصل کردن صدا" : "قطع کردن صدا"
+  );
 }
 
 function updateLockUI(info) {
   state.locked = Boolean(info?.locked);
   btnLock.classList.toggle("active", state.locked);
-  btnLock.title = state.locked
-    ? `قفل روی: ${info.title || "پنجره هدف"}`
-    : "قفل پنجره هدف";
+  btnLock.setAttribute(
+    "data-tooltip",
+    state.locked
+      ? `قفل روی: ${info.title || "پنجره هدف"}`
+      : "قفل پنجره هدف"
+  );
+}
+
+function createFlagElement(langSlug) {
+  const flagCode = resolveFlagCode(langSlug);
+  if (!flagCode) {
+    return null;
+  }
+  const el = document.createElement("span");
+  el.className = `flag-icon popover-flag flag-${flagCode}`;
+  el.setAttribute("aria-hidden", "true");
+  return el;
 }
 
 function renderMicMenu() {
+  micMenu.innerHTML = "";
   if (state.mics.length === 0) {
     micTriggerText.textContent = "بدون میکروفون";
-    micTrigger.title = "میکروفونی یافت نشد";
-    micMenu.innerHTML = '<div class="popover-item">میکروفونی یافت نشد</div>';
+    micTrigger.setAttribute("data-tooltip", "میکروفونی یافت نشد");
+    const empty = document.createElement("div");
+    empty.className = "popover-empty";
+    empty.textContent = "میکروفونی یافت نشد";
+    micMenu.appendChild(empty);
     return;
   }
   const active =
@@ -235,30 +350,39 @@ function renderMicMenu() {
     state.mics[0];
   state.selectedMic = active.name;
   micTriggerText.textContent = active.name;
-  micTrigger.title = active.name;
-  micMenu.innerHTML = state.mics
-    .map(
-      (m) => `
-      <button class="popover-item ${m.name === state.selectedMic ? "active" : ""}" data-mic="${m.name}" type="button" title="${m.name}">
-        ${m.name}
-      </button>
-    `
-    )
-    .join("");
-  micMenu.querySelectorAll("[data-mic]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.selectedMic = btn.dataset.mic;
+  micTrigger.setAttribute("data-tooltip", active.name);
+
+  for (const m of state.mics) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `popover-item${m.name === state.selectedMic ? " active" : ""}`;
+    btn.setAttribute("data-tooltip", m.name);
+
+    const text = document.createElement("span");
+    text.className = "popover-item-text";
+    text.textContent = m.name;
+    btn.appendChild(text);
+
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      state.selectedMic = m.name;
       renderMicMenu();
       closeAllMenus();
     });
-  });
+    micMenu.appendChild(btn);
+  }
 }
 
 function renderModelMenu() {
+  modelMenu.innerHTML = "";
+  modelTriggerFlag.innerHTML = "";
   if (state.models.length === 0) {
     modelTriggerText.textContent = "مدلی نیست";
-    modelTrigger.title = "هیچ مدل تاییدشده‌ای نصب نیست";
-    modelMenu.innerHTML = '<div class="popover-item">مدلی نصب نیست</div>';
+    modelTrigger.setAttribute("data-tooltip", "هیچ مدل تاییدشده‌ای نصب نیست");
+    const empty = document.createElement("div");
+    empty.className = "popover-empty";
+    empty.textContent = "مدلی نصب نیست";
+    modelMenu.appendChild(empty);
     return;
   }
   const active =
@@ -266,26 +390,39 @@ function renderModelMenu() {
     state.models[0];
   state.selectedModel = active.code.split("-")[0];
   const activeTitle = active.nameFa === active.nameEn ? active.nameEn : active.nameFa;
+  const activeFlag = createFlagElement(state.selectedModel);
+  if (activeFlag) {
+    modelTriggerFlag.appendChild(activeFlag);
+  }
   modelTriggerText.textContent = activeTitle;
-  modelTrigger.title = `${activeTitle} (${active.filename})`;
-  modelMenu.innerHTML = state.models
-    .map((m) => {
-      const lang = m.code.split("-")[0];
-      const title = m.nameFa === m.nameEn ? m.nameEn : m.nameFa;
-      return `
-        <button class="popover-item ${lang === state.selectedModel ? "active" : ""}" data-lang="${lang}" type="button" title="${m.filename}">
-          ${title} (${m.filename})
-        </button>
-      `;
-    })
-    .join("");
-  modelMenu.querySelectorAll("[data-lang]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.selectedModel = btn.dataset.lang;
+  modelTrigger.setAttribute("data-tooltip", `${activeTitle} (${active.filename})`);
+
+  for (const m of state.models) {
+    const lang = m.code.split("-")[0];
+    const title = m.nameFa === m.nameEn ? m.nameEn : m.nameFa;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `popover-item${lang === state.selectedModel ? " active" : ""}`;
+    btn.setAttribute("data-tooltip", `${title} (${m.filename})`);
+
+    const flag = createFlagElement(lang);
+    if (flag) {
+      btn.appendChild(flag);
+    }
+
+    const text = document.createElement("span");
+    text.className = "popover-item-text";
+    text.textContent = `${title} (${m.filename})`;
+    btn.appendChild(text);
+
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      state.selectedModel = lang;
       renderModelMenu();
       closeAllMenus();
     });
-  });
+    modelMenu.appendChild(btn);
+  }
 }
 
 async function loadMics() {
@@ -310,6 +447,7 @@ dragHandle.addEventListener("mousedown", async (event) => {
   if (event.button !== 0) {
     return;
   }
+  await closeAllMenus();
   cancelDockCollapse();
   try {
     const currentWin = windowApi?.getCurrentWindow?.();
@@ -343,24 +481,37 @@ appRoot.addEventListener("mouseleave", () => {
 
 micTrigger.addEventListener("click", (event) => {
   event.stopPropagation();
-  toggleMenu(micMenu, micTrigger);
+  toggleMenu(micMenu, micTrigger, loadMics);
 });
 
 modelTrigger.addEventListener("click", (event) => {
   event.stopPropagation();
-  toggleMenu(modelMenu, modelTrigger);
+  toggleMenu(modelMenu, modelTrigger, loadModels);
 });
 
-document.addEventListener("click", () => {
-  closeAllMenus();
+document.addEventListener("click", (event) => {
+  if (
+    hasOpenMenu() &&
+    !micMenu.contains(event.target) &&
+    !modelMenu.contains(event.target) &&
+    !micTrigger.contains(event.target) &&
+    !modelTrigger.contains(event.target)
+  ) {
+    closeAllMenus();
+  }
 });
 
 btnRecord.addEventListener("click", async () => {
+  await closeAllMenus();
+  clearBarAlert();
   try {
     if (state.recording) {
       const snap = await invoke("pause_dictation");
       updateRecordUI(snap?.recording);
     } else {
+      if (!state.selectedModel) {
+        await loadModels();
+      }
       if (!state.selectedModel) {
         showBarAlert("ابتدا یک مدل زبان از تب مدل‌ها نصب کنید.");
         return;
@@ -381,23 +532,34 @@ btnMute.addEventListener("click", async () => {
   try {
     const muted = await invoke("toggle_mic_mute");
     updateMuteUI(muted);
-  } catch (_err) {}
+  } catch (err) {
+    showBarAlert(typeof err === "string" ? err : "خطا در تغییر وضعیت صدا.");
+  }
 });
 
 btnLock.addEventListener("click", async () => {
   try {
+    const wasLocked = state.locked;
     const info = await invoke("toggle_target_lock");
     updateLockUI(info);
-  } catch (_err) {}
+    if (!wasLocked && !info?.locked) {
+      showBarAlert("پنجره هدفی برای قفل شدن یافت نشد.");
+    }
+  } catch (err) {
+    showBarAlert(typeof err === "string" ? err : "خطا در قفل پنجره هدف.");
+  }
 });
 
 btnCloseBar.addEventListener("click", async () => {
+  await closeAllMenus();
   try {
     await invoke("hide_floating_bar");
   } catch (_err) {}
 });
 
 async function bootstrap() {
+  installCustomTooltips();
+
   try {
     const config = await invoke("get_config");
     applyBarAppearance(config);

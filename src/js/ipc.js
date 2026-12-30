@@ -41,6 +41,28 @@ export const ipc = {
   snapFloatingToEdge: () => safeInvoke("snap_floating_to_edge"),
   setFloatingDockCollapsed: ({ collapsed, edge }) =>
     safeInvoke("set_floating_dock_collapsed", { collapsed, edge }),
+  setFloatingMenuExpanded: ({ expanded, extraHeight }) =>
+    safeInvoke("set_floating_menu_expanded", { expanded, extraHeight }),
+  saveSessionAudioAs: ({ sourcePath, destPath }) =>
+    safeInvoke("save_session_audio_as", { sourcePath, destPath }),
+  convertFileSrc: (filePath) => {
+    const core = getTauriCore();
+    if (!core || typeof core.convertFileSrc !== "function" || !filePath) {
+      return "";
+    }
+    return core.convertFileSrc(filePath);
+  },
+  pickSaveWavPath: async (defaultName = "nava-session.wav") => {
+    const dialog = window.__TAURI__?.dialog;
+    if (!dialog || typeof dialog.save !== "function") {
+      return null;
+    }
+    const selected = await dialog.save({
+      defaultPath: defaultName,
+      filters: [{ name: "WAV Audio", extensions: ["wav"] }],
+    });
+    return typeof selected === "string" && selected.length > 0 ? selected : null;
+  },
   downloadSileroVad: () => safeInvoke("download_silero_vad"),
   exportDiagnosticReport: () => safeInvoke("export_diagnostic_report"),
   getLoopbackCapabilities: () => safeInvoke("get_loopback_capabilities"),

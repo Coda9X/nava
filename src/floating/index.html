@@ -6,47 +6,50 @@
   <title>Nava Bar</title>
   <link rel="stylesheet" href="../styles/fonts.css">
   <link rel="stylesheet" href="../styles/theme.css">
+  <link rel="stylesheet" href="../styles/flags.css">
   <link rel="stylesheet" href="floating.css">
 </head>
 <body>
   <div id="app">
-    <div class="dock-handle hidden" id="dockHandle" title="باز کردن نوار شناور"></div>
-    <div class="floating-bar" id="floatingBar">
-      <div class="bar-alert hidden" id="barAlert" role="alert"></div>
-      <button class="bar-btn drag-handle" id="dragHandle" data-tauri-drag-region type="button" title="جابه‌جایی">
-        <svg class="icon" data-tauri-drag-region viewBox="0 0 24 24"><circle cx="9" cy="7" r="1"/><circle cx="15" cy="7" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="17" r="1"/><circle cx="15" cy="17" r="1"/></svg>
-      </button>
+    <div class="dock-handle hidden" id="dockHandle" data-tooltip="باز کردن نوار شناور"></div>
+    <div class="bar-stage" id="barStage">
+      <div class="popover-menu" id="micMenu" role="listbox"></div>
+      <div class="popover-menu" id="modelMenu" role="listbox"></div>
 
-      <button class="bar-btn record-btn" id="btnRecord" type="button" title="شروع / توقف">
-        <span class="pulse-ring" id="pulseRing"></span>
-        <svg class="icon" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v4"/><path d="M15 10V6a3 3 0 0 0-1-2.2"/><path d="M6 10a6 6 0 0 0 12 0"/><path d="M12 16v5"/><path d="M9 21h6"/></svg>
-      </button>
+      <div class="floating-bar" id="floatingBar">
+        <div class="bar-alert hidden" id="barAlert" role="alert"></div>
+        <button class="bar-btn drag-handle" id="dragHandle" data-tauri-drag-region type="button" data-tooltip="جابه‌جایی">
+          <svg class="icon" data-tauri-drag-region viewBox="0 0 24 24"><circle cx="9" cy="7" r="1"/><circle cx="15" cy="7" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="17" r="1"/><circle cx="15" cy="17" r="1"/></svg>
+        </button>
 
-      <div class="popover-wrapper">
-        <button class="popover-trigger" id="micTrigger" type="button" title="میکروفون">
+        <button class="bar-btn record-btn" id="btnRecord" type="button" data-tooltip="شروع / توقف دیکته">
+          <span class="pulse-ring" id="pulseRing"></span>
+          <svg class="icon" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v4"/><path d="M15 10V6a3 3 0 0 0-1-2.2"/><path d="M6 10a6 6 0 0 0 12 0"/><path d="M12 16v5"/><path d="M9 21h6"/></svg>
+        </button>
+
+        <button class="popover-trigger" id="micTrigger" type="button" data-tooltip="انتخاب میکروفون">
           <span class="popover-text" id="micTriggerText">میکروفون</span>
+          <svg class="popover-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
         </button>
-        <div class="popover-menu" id="micMenu"></div>
-      </div>
 
-      <button class="bar-btn" id="btnMute" type="button" title="قطع / وصل صدا">
-        <svg class="icon" viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M16 9a5 5 0 0 1 0 6"/></svg>
-      </button>
+        <button class="bar-btn" id="btnMute" type="button" data-tooltip="قطع / وصل صدا">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M16 9a5 5 0 0 1 0 6"/></svg>
+        </button>
 
-      <div class="popover-wrapper">
-        <button class="popover-trigger model-trigger" id="modelTrigger" type="button" title="مدل زبان">
+        <button class="popover-trigger model-trigger" id="modelTrigger" type="button" data-tooltip="انتخاب مدل زبان">
+          <span class="popover-flag-slot" id="modelTriggerFlag"></span>
           <span class="popover-text" id="modelTriggerText">مدل</span>
+          <svg class="popover-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
         </button>
-        <div class="popover-menu" id="modelMenu"></div>
+
+        <button class="bar-btn" id="btnLock" type="button" data-tooltip="قفل پنجره هدف">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        </button>
+
+        <button class="bar-btn close-btn" id="btnCloseBar" type="button" data-tooltip="بستن نوار شناور">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M7 7l4 4"/><path d="M13 13l4 4"/><path d="M17 7l-10 10"/></svg>
+        </button>
       </div>
-
-      <button class="bar-btn" id="btnLock" type="button" title="قفل پنجره هدف">
-        <svg class="icon" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
-      </button>
-
-      <button class="bar-btn close-btn" id="btnCloseBar" type="button" title="بستن نوار شناور">
-        <svg class="icon" viewBox="0 0 24 24"><path d="M7 7l4 4"/><path d="M13 13l4 4"/><path d="M17 7l-10 10"/></svg>
-      </button>
     </div>
   </div>
   <script type="module" src="floating.js"></script>
