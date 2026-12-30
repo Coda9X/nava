@@ -1,4 +1,6 @@
-use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+#[cfg(not(target_os = "windows"))]
+use enigo::{Direction, Key};
+use enigo::{Enigo, Keyboard, Settings};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 use std::thread;
@@ -123,18 +125,88 @@ fn focus_window(hwnd: isize) {
 #[cfg(not(target_os = "windows"))]
 fn focus_window(_hwnd: isize) {}
 
+#[cfg(target_os = "windows")]
+fn send_ctrl_v_win32() -> Result<(), String> {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+        MAPVK_VK_TO_VSC, VK_CONTROL, VK_V,
+    };
+
+    let make_key = |vk: u16, keyup: bool| -> INPUT {
+        let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 };
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: scan,
+                    dwFlags: if keyup { KEYEVENTF_KEYUP } else { 0 },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    };
+
+    let inputs = [
+        make_key(VK_CONTROL, false),
+        make_key(VK_V, false),
+        make_key(VK_V, true),
+        make_key(VK_CONTROL, true),
+    ];
+
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    #[cfg(debug_assertions)]
+    eprintln!("[nava-typer] SendInput Ctrl+V sent={sent}/4");
+
+    if sent != inputs.len() as u32 {
+        let err = unsafe { GetLastError() };
+        return Err(format!(
+            "ارسال کلید Ctrl+V ناموفق بود (sent={sent}/4, Win32 error={err}). ممکن است پنجره هدف با دسترسی Administrator اجرا شده باشد."
+        ));
+    }
+    Ok(())
+}
+
 fn insert_via_clipboard(enigo: &mut Enigo, text: &str) -> Result<(), String> {
-    let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|err| format!("خطا در دسترسی به کلیپ‌بورد: {err}"))?;
     let previous_text = clipboard.get_text().ok();
     clipboard
         .set_text(text.to_string())
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| format!("خطا در نوشتن متن در کلیپ‌بورد: {err}"))?;
 
-    thread::sleep(Duration::from_millis(20));
-    let _ = enigo.key(Key::Control, Direction::Press);
-    let _ = enigo.key(Key::Unicode('v'), Direction::Click);
-    let _ = enigo.key(Key::Control, Direction::Release);
-    thread::sleep(Duration::from_millis(60));
+    #[cfg(debug_assertions)]
+    eprintln!("[nava-typer] clipboard set ({} chars)", text.chars().count());
+
+    thread::sleep(Duration::from_millis(35));
+    #[cfg(target_os = "windows")]
+    {
+        let _ = enigo;
+        send_ctrl_v_win32()?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        enigo
+            .key(Key::Control, Direction::Press)
+            .map_err(|err| err.to_string())?;
+        enigo
+            .key(Key::Unicode('v'), Direction::Click)
+            .map_err(|err| err.to_string())?;
+        enigo
+            .key(Key::Control, Direction::Release)
+            .map_err(|err| err.to_string())?;
+    }
+
+    // Give Chromium/Electron/Telegram/VS Code time to consume the clipboard before restoring.
+    thread::sleep(Duration::from_millis(250));
 
     if let Some(prev) = previous_text {
         let _ = clipboard.set_text(prev);
@@ -144,10 +216,17 @@ fn insert_via_clipboard(enigo: &mut Enigo, text: &str) -> Result<(), String> {
 
 fn type_text_with_fallback(text: &str) -> Result<(), String> {
     let mut enigo = Enigo::new(&Settings::default()).map_err(|err| err.to_string())?;
-    let is_ascii = text.is_ascii();
-    if is_ascii {
-        if enigo.text(text).is_ok() {
-            return Ok(());
+    if text.is_ascii() {
+        match enigo.text(text) {
+            Ok(()) => {
+                #[cfg(debug_assertions)]
+                eprintln!("[nava-typer] enigo.text succeeded ({} bytes)", text.len());
+                return Ok(());
+            }
+            Err(err) => {
+                #[cfg(debug_assertions)]
+                eprintln!("[nava-typer] enigo.text failed ({err}), falling back to clipboard");
+            }
         }
     }
     insert_via_clipboard(&mut enigo, text)
@@ -165,6 +244,14 @@ pub fn insert_unicode_text(
     }
 
     let previous_fg = foreground_window_info();
+    #[cfg(debug_assertions)]
+    eprintln!(
+        "[nava-typer] insert requested: chars={} fg={:?} locked={:?}",
+        clean.chars().count(),
+        previous_fg,
+        locked
+    );
+
     let mut target_title = previous_fg
         .as_ref()
         .map(|(_, title)| title.clone())
@@ -182,7 +269,7 @@ pub fn insert_unicode_text(
             .unwrap_or(false);
         if !same_window {
             focus_window(locked_hwnd);
-            thread::sleep(Duration::from_millis(45));
+            thread::sleep(Duration::from_millis(60));
             switched_focus = true;
         }
     }

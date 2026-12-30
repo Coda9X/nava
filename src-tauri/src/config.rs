@@ -107,6 +107,8 @@ pub struct AppConfig {
     #[serde(default = "default_capture_source")]
     pub capture_source: String,
     #[serde(default)]
+    pub selected_language: String,
+    #[serde(default)]
     pub capture_window_pid: Option<u32>,
     #[serde(default)]
     pub capture_window_title: Option<String>,
@@ -163,6 +165,7 @@ impl Default for AppConfig {
             cpu_threads: default_cpu_threads(),
             memory_limit_mb: default_memory_limit_mb(),
             capture_source: default_capture_source(),
+            selected_language: String::new(),
             capture_window_pid: None,
             capture_window_title: None,
             disable_devtools: cfg!(feature = "hardened"),
@@ -334,6 +337,7 @@ mod tests {
             cpu_threads: 2,
             memory_limit_mb: 768,
             capture_source: "desktop".to_string(),
+            selected_language: String::new(),
             capture_window_pid: None,
             capture_window_title: None,
             disable_devtools: false,

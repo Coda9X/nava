@@ -67,9 +67,12 @@ body,
 }
 
 .floating-bar {
-  position: relative;
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
   width: fit-content;
-  max-width: 100%;
+  max-width: calc(100% - 4px);
   height: calc(48px * var(--bar-scale));
   max-height: 100%;
   flex-shrink: 0;
@@ -83,7 +86,18 @@ body,
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
   color: var(--text-primary);
   user-select: none;
-  transition: border-radius 0.15s ease;
+}
+
+.bar-stage.menu-open-up .floating-bar {
+  top: auto;
+  bottom: 2px;
+  transform: translateX(-50%);
+}
+
+.bar-stage.menu-open-down .floating-bar {
+  top: 2px;
+  bottom: auto;
+  transform: translateX(-50%);
 }
 
 .bar-alert {

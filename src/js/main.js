@@ -8,6 +8,7 @@ import { showReportModal } from "./components/report_modal.js";
 import { installCustomTooltips } from "./components/tooltip.js";
 import {
   renderDashboardView,
+  setDashboardRescanBusy,
   updateDashboardModels,
   updateDashboardStats,
   updateDashboardStorage,
@@ -84,6 +85,7 @@ const appState = {
     cpuThreads: 2,
     memoryLimitMb: 512,
     captureSource: "mic",
+    selectedLanguage: "",
     captureWindowPid: null,
     captureWindowTitle: null,
     disableDevtools: false,
@@ -235,11 +237,12 @@ async function handleConfigChange(partial, liveAudio = false) {
 function handleOpenInPlaygroundFromLibrary(filePath) {
   appState.selectedAudioPath = filePath;
   switchView("playground");
-  const modeFileBtn = document.getElementById("modeFileBtn");
-  if (modeFileBtn) {
-    modeFileBtn.click();
+  const hasModels = appState.installedAsrModels.length > 0;
+  updatePlaygroundSelectedFile(filePath, hasModels);
+  const lang = appState.config.selectedLanguage || (hasModels ? appState.installedAsrModels[0].code.split("-")[0] : "");
+  if (lang && hasModels) {
+    handleTranscribeAudio({ language: lang, bypassConversion: true });
   }
-  updatePlaygroundSelectedFile(filePath, appState.installedAsrModels.length > 0);
 }
 
 async function refreshInstalledAsrModels() {
@@ -254,7 +257,7 @@ async function refreshInstalledAsrModels() {
     appState.installedAsrModels = [];
   }
   const hasModels = appState.installedAsrModels.length > 0;
-  updatePlaygroundModels(appState.installedAsrModels);
+  updatePlaygroundModels(appState.installedAsrModels, appState.config.selectedLanguage || undefined);
   updatePlaygroundSelectedFile(appState.selectedAudioPath, hasModels);
   if (!appState.lastTranscriptText) {
     renderPlaygroundEmpty(hasModels);
@@ -379,7 +382,7 @@ async function handleResetStats() {
   }
 }
 
-async function handlePickPlaygroundAudio() {
+async function handlePickPlaygroundAudio(opts = {}) {
   try {
     const selected = await ipc.pickAudioFile();
     if (!selected) {
@@ -390,6 +393,12 @@ async function handlePickPlaygroundAudio() {
       selected,
       appState.installedAsrModels.length > 0
     );
+    if (opts && opts.language && appState.installedAsrModels.length > 0) {
+      await handleTranscribeAudio({
+        language: opts.language,
+        bypassConversion: Boolean(opts.bypassConversion),
+      });
+    }
   } catch (_err) {
     showToast("خطا در انتخاب فایل صوتی.");
   }
@@ -507,7 +516,14 @@ async function handleToggleProxy() {
   }
 }
 
+let isRescanningModels = false;
+
 async function refreshModelsAndStorage(announce = false) {
+  if (isRescanningModels) {
+    return;
+  }
+  isRescanningModels = true;
+  setDashboardRescanBusy(true);
   if (appState.lastModels.length > 0) {
     updateModelsView(appState.lastModels, true);
   }
@@ -536,6 +552,9 @@ async function refreshModelsAndStorage(announce = false) {
     if (announce) {
       showToast("خطا در بررسی فایل‌های مدل.");
     }
+  } finally {
+    isRescanningModels = false;
+    setDashboardRescanBusy(false);
   }
 }
 
@@ -744,6 +763,11 @@ async function bootstrap() {
       }
     },
     onDownloadSessionAudio: handleDownloadSessionAudio,
+    onModelChange: (language) => {
+      if (language && language !== appState.config.selectedLanguage) {
+        handleConfigChange({ selectedLanguage: language });
+      }
+    },
     onCaptureSourceChange: (source, winInfo) => {
       const next = {
         captureSource: source,
@@ -937,6 +961,19 @@ async function bootstrap() {
 
   await refreshModelsAndStorage(false);
   await refreshLocalStats();
+
+  // Reveal main window only after theme, DOM, and two animation frames paint (zero white flash).
+  requestAnimationFrame(() => {
+    requestAnimationFrame(async () => {
+      try {
+        const currentWin = window.__TAURI__?.window?.getCurrentWindow?.();
+        if (currentWin) {
+          await currentWin.show();
+          await currentWin.setFocus();
+        }
+      } catch (_err) {}
+    });
+  });
 }
 
 bootstrap();

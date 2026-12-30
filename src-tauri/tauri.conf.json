@@ -14,7 +14,9 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "$APPDATA/Nava/**"
+          "$CONFIG/Nava/**",
+          "$DATA/Nava/**",
+          "$APPDATA/**"
         ]
       }
     }

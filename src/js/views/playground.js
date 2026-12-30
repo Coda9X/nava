@@ -51,6 +51,16 @@ let currentSessionAudioPath = "";
 let currentSessionAudioUrl = "";
 let callbacksRef = null;
 
+function compactWindowLabel(win) {
+  const proc = (win.processName || "").replace(/\.exe$/i, "").trim();
+  const title = (win.title || "").trim();
+  const base = proc && proc.length <= 22 ? proc : title;
+  if (base.length > 20) {
+    return `${base.slice(0, 18)}..`;
+  }
+  return base || "پنجره";
+}
+
 function buildCaptureSourceOptions() {
   const items = [
     { value: "mic", label: "میکروفون" },
@@ -64,8 +74,8 @@ function buildCaptureSourceOptions() {
       const fullLabel = `${proc}${win.title}`;
       items.push({
         value: `win:${win.pid}:${win.hwnd}`,
-        label: win.title,
-        subtext: win.processName ? `${win.processName} (PID ${win.pid})` : `PID ${win.pid}`,
+        label: compactWindowLabel(win),
+        subtext: win.title.length > 34 ? `${win.title.slice(0, 32)}..` : win.title,
         tooltip: fullLabel,
         indent: true,
         windowInfo: win,
@@ -288,17 +298,14 @@ export function renderPlaygroundView(container, callbacks) {
     onCaptureSourceChange,
     onRefreshWindows,
     onDownloadSessionAudio,
+    onModelChange,
   } = callbacks;
 
   container.innerHTML = `
     <div class="page-header">
       <div>
         <h1 class="page-title">پلی‌گراند</h1>
-        <p class="page-subtitle">تست آفلاین تبدیل فایل صوتی یا استریم زنده میکروفون به متن</p>
-      </div>
-      <div class="toolbar-group">
-        <button class="btn btn-toggle active" id="modeFileBtn" type="button">فایل صوتی</button>
-        <button class="btn btn-toggle" id="modeStreamBtn" type="button">میکروفون زنده</button>
+        <p class="page-subtitle">استریم زنده میکروفون یا تبدیل آفلاین فایل صوتی به متن</p>
       </div>
     </div>
 
@@ -310,40 +317,7 @@ export function renderPlaygroundView(container, callbacks) {
       </button>
     </div>
 
-    <div class="card playground-controls" id="playgroundFileControls">
-      <div class="field-group">
-        <label class="field-label">مدل زبان</label>
-        <div id="playgroundModelSelectMount"></div>
-      </div>
-
-      <div class="field-group">
-        <label class="field-label">فایل صوتی</label>
-        <div class="file-picker-row">
-          <button class="btn" id="btnPickAudio" type="button">
-            ${renderIcon("file")}
-            <span>انتخاب فایل صوتی</span>
-          </button>
-          <span class="file-pill" id="playgroundSelectedFile">فایلی انتخاب نشده است</span>
-        </div>
-      </div>
-
-      <div class="playground-submit">
-        <button class="btn btn-primary" id="btnTranscribe" type="button" disabled>
-          ${renderIcon("playground")}
-          <span>تبدیل به متن</span>
-        </button>
-      </div>
-
-      <div class="playground-option-row">
-        <label class="checkbox-label" for="playgroundBypassCheckbox">
-          <input type="checkbox" id="playgroundBypassCheckbox">
-          <span>ارسال مستقیم به tinyasr (بدون تبدیل فایل)</span>
-        </label>
-        <span class="page-subtitle">در حالت مستقیم، فقط فایل WAV 16kHz مونو بدون resample خوانده می‌شود.</span>
-      </div>
-    </div>
-
-    <div class="card playground-controls hidden" id="playgroundStreamControls">
+    <div class="card playground-controls" id="playgroundStreamControls">
       <div class="field-group">
         <label class="field-label">مدل زبان</label>
         <div id="playgroundStreamModelSelectMount"></div>
@@ -359,11 +333,20 @@ export function renderPlaygroundView(container, callbacks) {
         <div id="playgroundMicSelectMount"></div>
       </div>
 
-      <div class="playground-submit">
+      <div class="playground-submit" style="grid-column: 1 / -1; justify-content: flex-start; gap: 10px; flex-wrap: wrap;">
         <button class="btn btn-primary" id="btnStreamToggle" type="button">
           ${renderIcon("playground")}
           <span id="btnStreamLabel">شروع استریم</span>
         </button>
+        <button class="btn" id="btnPickAudio" type="button">
+          ${renderIcon("file")}
+          <span>آپلود / انتخاب فایل صوتی</span>
+        </button>
+        <span class="file-pill hidden" id="playgroundSelectedFile">فایلی انتخاب نشده است</span>
+        <label class="checkbox-label" for="playgroundBypassCheckbox" style="margin-inline-start:auto">
+          <input type="checkbox" id="playgroundBypassCheckbox">
+          <span>ارسال مستقیم WAV 16kHz</span>
+        </label>
       </div>
 
       <div class="playground-option-row hidden" id="playgroundLoopbackNotice">
@@ -371,7 +354,7 @@ export function renderPlaygroundView(container, callbacks) {
       </div>
     </div>
 
-    <div class="card hidden" id="playgroundLevelCard">
+    <div class="card" id="playgroundLevelCard">
       <div class="stat-top" style="margin-bottom:6px">
         <span>سطح صدای میکروفون</span>
         <span id="playgroundStreamStateLabel">آماده</span>
@@ -381,7 +364,7 @@ export function renderPlaygroundView(container, callbacks) {
       </div>
     </div>
 
-    <div class="card hidden" id="playgroundLiveCard">
+    <div class="card" id="playgroundLiveCard">
       <div class="section-title">
         <span>خروجی زنده (Live Transcription)</span>
         <div class="toolbar-group">
@@ -400,7 +383,7 @@ export function renderPlaygroundView(container, callbacks) {
         <span class="live-placeholder" id="playgroundLivePlaceholder">در حال انتظار برای شروع صحبت...</span><span class="live-partial-tail" id="playgroundLivePartialTail"></span>
       </div>
 
-      <div class="session-audio-player is-empty" id="playgroundAudioPlayer">
+      <div class="session-audio-player is-empty" id="playgroundAudioPlayer" dir="ltr">
         <audio id="playgroundSessionAudio" preload="metadata"></audio>
         <button class="audio-play-btn" id="btnSessionAudioPlay" type="button" disabled data-tooltip="پخش / توقف صدای جلسه">
           ${PLAY_SVG}
@@ -414,17 +397,10 @@ export function renderPlaygroundView(container, callbacks) {
       </div>
     </div>
 
-    <div class="card" id="playgroundOutputCard"></div>
+    <div class="card hidden" id="playgroundOutputCard"></div>
   `;
 
-  dropdowns.fileModel = createCustomDropdown(
-    container.querySelector("#playgroundModelSelectMount"),
-    {
-      id: "playgroundModelSelect",
-      placeholder: "مدل تاییدشده‌ای نصب نیست",
-      disabled: true,
-    }
-  );
+  dropdowns.fileModel = null;
 
   dropdowns.streamModel = createCustomDropdown(
     container.querySelector("#playgroundStreamModelSelectMount"),
@@ -432,6 +408,11 @@ export function renderPlaygroundView(container, callbacks) {
       id: "playgroundStreamModelSelect",
       placeholder: "مدل تاییدشده‌ای نصب نیست",
       disabled: true,
+      onChange: (value) => {
+        if (onModelChange) {
+          onModelChange(value);
+        }
+      },
     }
   );
 
@@ -474,34 +455,6 @@ export function renderPlaygroundView(container, callbacks) {
       disabled: true,
     }
   );
-
-  const modeFileBtn = container.querySelector("#modeFileBtn");
-  const modeStreamBtn = container.querySelector("#modeStreamBtn");
-  const fileControls = container.querySelector("#playgroundFileControls");
-  const streamControls = container.querySelector("#playgroundStreamControls");
-  const levelCard = container.querySelector("#playgroundLevelCard");
-  const liveCard = container.querySelector("#playgroundLiveCard");
-  const outputCard = container.querySelector("#playgroundOutputCard");
-
-  modeFileBtn.addEventListener("click", () => {
-    modeFileBtn.classList.add("active");
-    modeStreamBtn.classList.remove("active");
-    fileControls.classList.remove("hidden");
-    outputCard.classList.remove("hidden");
-    streamControls.classList.add("hidden");
-    levelCard.classList.add("hidden");
-    liveCard.classList.add("hidden");
-  });
-
-  modeStreamBtn.addEventListener("click", () => {
-    modeStreamBtn.classList.add("active");
-    modeFileBtn.classList.remove("active");
-    streamControls.classList.remove("hidden");
-    levelCard.classList.remove("hidden");
-    liveCard.classList.remove("hidden");
-    fileControls.classList.add("hidden");
-    outputCard.classList.add("hidden");
-  });
 
   container.querySelector("#playgroundDownloadVadBtn").addEventListener("click", onDownloadVad);
   container.querySelector("#btnCopyLiveTranscript").addEventListener("click", onCopyText);
@@ -553,8 +506,22 @@ export function renderPlaygroundView(container, callbacks) {
 
   audioEl.addEventListener("loadedmetadata", () => {
     const dur = Number.isFinite(audioEl.duration) ? audioEl.duration : 0;
-    seekSlider.max = String(Math.max(1, dur));
+    seekSlider.max = String(Math.max(0.1, dur));
     timeLabel.textContent = `${formatClock(audioEl.currentTime)} / ${formatClock(dur)}`;
+    updatePlayerControlsUI();
+  });
+
+  audioEl.addEventListener("canplay", () => {
+    updatePlayerControlsUI();
+  });
+
+  audioEl.addEventListener("error", () => {
+    const err = audioEl.error;
+    const code = err ? err.code : "unknown";
+    const msg = `خطا در بارگذاری فایل صوتی جلسه (کد ${code}).`;
+    console.error("[nava] Session audio error:", err, currentSessionAudioUrl);
+    setPlaygroundLiveError(msg);
+    updatePlayerControlsUI();
   });
 
   audioEl.addEventListener("timeupdate", () => {
@@ -582,11 +549,10 @@ export function renderPlaygroundView(container, callbacks) {
     }
   });
 
-  container.querySelector("#btnPickAudio").addEventListener("click", onSelectFile);
-  container.querySelector("#btnTranscribe").addEventListener("click", () => {
+  container.querySelector("#btnPickAudio").addEventListener("click", () => {
     const bypassCheckbox = container.querySelector("#playgroundBypassCheckbox");
-    onTranscribe({
-      language: dropdowns.fileModel ? dropdowns.fileModel.value : "",
+    onSelectFile({
+      language: dropdowns.streamModel ? dropdowns.streamModel.value : "",
       bypassConversion: Boolean(bypassCheckbox && bypassCheckbox.checked),
     });
   });
@@ -625,7 +591,7 @@ export function updatePlaygroundLoopbackCapabilities(caps, selectedSource, selec
       noticeRow.classList.remove("hidden");
     } else if (currentCaptureSource === "window") {
       noticeText.textContent =
-        "پنجره مشخص انتخاب شد؛ در حال حاضر ضبط صوت با fallback ایمن از صدای کل دسکتاپ انجام می‌شود.";
+        "در حال حاضر صدای کل دسکتاپ ضبط می‌شود (انتخاب پنجره به‌زودی).";
       noticeRow.classList.remove("hidden");
     } else {
       noticeRow.classList.add("hidden");
@@ -819,6 +785,7 @@ export function updatePlaygroundSelectedFile(filePath, hasModels) {
     pill.textContent = filePath ? fileBaseName(filePath) : "فایلی انتخاب نشده است";
     pill.setAttribute("data-tooltip", filePath || "");
     pill.classList.toggle("selected", Boolean(filePath));
+    pill.classList.toggle("hidden", !filePath);
   }
   if (transcribeBtn) {
     transcribeBtn.disabled = !(filePath && hasModels);
@@ -864,6 +831,7 @@ export function renderPlaygroundLoading(stageMessage = "آماده‌سازی پ
     }
   }
   if (card) {
+    card.classList.remove("hidden");
     card.innerHTML = `
       <div class="playground-box">
         <div class="mic-circle">
@@ -918,6 +886,7 @@ export function renderPlaygroundError(message) {
   if (!card) {
     return;
   }
+  card.classList.remove("hidden");
   card.innerHTML = `
     <div class="playground-box error-state">
       <h3>خطا در تبدیل فایل صوتی</h3>
@@ -931,6 +900,7 @@ export function renderPlaygroundResult(result) {
   if (!card || !result) {
     return;
   }
+  card.classList.remove("hidden");
 
   const words = result.words || [];
   const transcriptText = result.text || "";

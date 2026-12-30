@@ -67,7 +67,11 @@ export function updateLibraryRecordings(items) {
           ${renderIcon("file")}
           <div>
             <div class="row-title ltr-text">${item.filename}</div>
-            <div class="row-sub">${Number(item.sizeMb).toFixed(2)} MB</div>
+            <div class="row-sub">${
+              item.jalaliDate
+                ? `${item.jalaliDate} — ${item.recordedTime} · `
+                : ""
+            }${Number(item.sizeMb).toFixed(2)} MB</div>
           </div>
         </div>
         <div class="row-meta">

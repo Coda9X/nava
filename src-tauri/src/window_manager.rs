@@ -82,24 +82,69 @@ pub fn resume_and_show_main_window(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+fn set_webview_default_background(window: &tauri::WebviewWindow, is_light: bool) {
+    let _ = window.with_webview(move |webview| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Controller2, COREWEBVIEW2_COLOR,
+        };
+        use windows_core::Interface;
+        unsafe {
+            let controller = webview.controller();
+            if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
+                let color = if is_light {
+                    COREWEBVIEW2_COLOR {
+                        A: 255,
+                        R: 0xf4,
+                        G: 0xf5,
+                        B: 0xf7,
+                    }
+                } else {
+                    COREWEBVIEW2_COLOR {
+                        A: 255,
+                        R: 0x0c,
+                        G: 0x0d,
+                        B: 0x10,
+                    }
+                };
+                let _ = controller2.SetDefaultBackgroundColor(color);
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_webview_default_background(_window: &tauri::WebviewWindow, _is_light: bool) {}
+
 pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     let hardened = crate::is_hardened_for_app(app);
     if app.get_webview_window(MAIN_WINDOW_LABEL).is_some() {
         return resume_and_show_main_window(app);
     }
 
+    let is_light = app
+        .state::<crate::AppState>()
+        .config
+        .lock()
+        .map(|c| c.theme == "light")
+        .unwrap_or(false);
+
+    // Start hidden and reveal from JS after theme + DOM + double-rAF to prevent white flash.
     let window =
         WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
             .title("Nava")
             .decorations(false)
             .transparent(false)
             .resizable(true)
+            .visible(false)
             .devtools(!hardened)
             .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
             .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
             .center()
             .focused(true)
             .build()?;
+
+    set_webview_default_background(&window, is_light);
 
     let app_handle = app.clone();
     window.on_window_event(move |event| {

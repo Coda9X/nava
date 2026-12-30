@@ -76,7 +76,7 @@ export function renderSettingsView(
           <div class="row-title">بازه بررسی خودکار آپدیت</div>
           <div class="page-subtitle">بررسی بی‌صدا در پس‌زمینه با تایم‌اوت ۱۰ ثانیه</div>
         </div>
-        <div id="settingsUpdateIntervalMount" style="width:180px"></div>
+        <div id="settingsUpdateIntervalMount" style="width:180px;max-width:200px;flex-shrink:0"></div>
       </div>
       <div class="setting-row">
         <div>
@@ -178,7 +178,7 @@ export function renderSettingsView(
           <div class="row-title">حالت قرارگیری</div>
           <div class="page-subtitle">شناور آزاد یا چسبیدن خودکار به لبه صفحه</div>
         </div>
-        <div id="fbModeSelectMount" style="width:200px"></div>
+        <div id="fbModeSelectMount" style="width:180px;max-width:200px;flex-shrink:0"></div>
       </div>
       <div class="setting-row">
         <div>

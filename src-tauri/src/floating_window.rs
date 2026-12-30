@@ -325,6 +325,32 @@ pub fn set_dock_collapsed_bounds(
 
 use std::sync::Mutex;
 
+#[cfg(target_os = "windows")]
+fn set_window_bounds_atomic(window: &tauri::WebviewWindow, x: i32, y: i32, width: i32, height: i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+    };
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            SetWindowPos(
+                hwnd.0,
+                std::ptr::null_mut(),
+                x,
+                y,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_window_bounds_atomic(window: &tauri::WebviewWindow, x: i32, y: i32, width: i32, height: i32) {
+    let _ = window.set_size(PhysicalSize::new(width as u32, height as u32));
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+}
+
 static PRE_EXPAND_BOUNDS: Mutex<Option<(i32, i32, u32, u32)>> = Mutex::new(None);
 
 pub fn set_menu_expanded_bounds(
@@ -364,17 +390,16 @@ pub fn set_menu_expanded_bounds(
         } else {
             (orig_y + orig_h as i32 - next_h as i32).max(monitor.y)
         };
-        let _ = window.set_size(PhysicalSize::new(fw_u, next_h));
-        let _ = window.set_position(PhysicalPosition::new(orig_x, next_y));
+        // Single atomic SetWindowPos call avoids double DWM/WebView2 redraws & flicker.
+        set_window_bounds_atomic(&window, orig_x, next_y, fw_u as i32, next_h as i32);
         apply_no_activate_style(&window);
         Some(if open_down { "down" } else { "up" }.to_string())
     } else {
         let saved = PRE_EXPAND_BOUNDS.lock().ok().and_then(|mut g| g.take());
         if let Some((orig_x, orig_y, orig_w, orig_h)) = saved {
-            let _ = window.set_size(PhysicalSize::new(orig_w, orig_h));
-            let _ = window.set_position(PhysicalPosition::new(orig_x, orig_y));
+            set_window_bounds_atomic(&window, orig_x, orig_y, orig_w as i32, orig_h as i32);
         } else {
-            let _ = window.set_size(PhysicalSize::new(fw_u, fh_u));
+            set_window_bounds_atomic(&window, pos.x, pos.y, fw_u as i32, fh_u as i32);
         }
         apply_no_activate_style(&window);
         Some("closed".to_string())

@@ -42,8 +42,33 @@ pub async fn get_system_stats() -> Result<SystemStats, String> {
         .map_err(|err| err.to_string())
 }
 
+pub const MODELS_UPDATED_EVENT: &str = "models-updated";
+
+struct ScanInFlightGuard<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for ScanInFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 #[tauri::command]
-pub async fn scan_models(state: State<'_, AppState>) -> Result<Vec<ModelInfo>, String> {
+pub async fn scan_models(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<ModelInfo>, String> {
+    // Prevent overlapping SHA-256 scans if user clicks "بررسی مجدد" repeatedly.
+    if state
+        .scan_in_flight
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        if let Ok(cached) = state.cached_models.lock() {
+            if !cached.is_empty() {
+                return Ok(cached.clone());
+            }
+        }
+        return Ok(Vec::new());
+    }
+    let _guard = ScanInFlightGuard(&state.scan_in_flight);
+
     let dir = config::models_dir();
     let custom_models = state
         .config
@@ -51,9 +76,14 @@ pub async fn scan_models(state: State<'_, AppState>) -> Result<Vec<ModelInfo>, S
         .map_err(|err| err.to_string())?
         .custom_models
         .clone();
-    tokio::task::spawn_blocking(move || scan_models_in_dir_with_custom(&dir, &custom_models))
+    let result = tokio::task::spawn_blocking(move || scan_models_in_dir_with_custom(&dir, &custom_models))
         .await
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    if let Ok(mut cached) = state.cached_models.lock() {
+        *cached = result.clone();
+    }
+    let _ = app.emit(MODELS_UPDATED_EVENT, ());
+    Ok(result)
 }
 
 #[tauri::command]

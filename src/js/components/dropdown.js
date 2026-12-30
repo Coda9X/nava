@@ -57,6 +57,8 @@ export function createCustomDropdown(mountEl, config = {}) {
   }
   if (config.style) {
     root.setAttribute("style", config.style);
+  } else if (mountEl && mountEl.getAttribute("style")) {
+    root.setAttribute("style", mountEl.getAttribute("style"));
   }
 
   const trigger = document.createElement("button");

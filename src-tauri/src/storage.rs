@@ -28,6 +28,62 @@ pub struct RecordingInfo {
     pub path: String,
     pub size_bytes: u64,
     pub size_mb: f64,
+    pub jalali_date: String,
+    pub recorded_time: String,
+}
+
+/// Converts a Gregorian date (year, month 1..=12, day 1..=31) to Solar Hijri (Jalali / Shamsi).
+pub fn gregorian_to_jalali(gy: i32, gm: u32, gd: u32) -> (i32, u32, u32) {
+    let g_d_m: [i32; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    let gy2 = if gm > 2 { gy + 1 } else { gy };
+    let mut days = 355666
+        + (365 * gy)
+        + ((gy2 + 3) / 4)
+        - ((gy2 + 99) / 100)
+        + ((gy2 + 399) / 400)
+        + (gd as i32)
+        + g_d_m[(gm.clamp(1, 12) - 1) as usize];
+    let mut jy = -1595 + 33 * (days / 12053);
+    days %= 12053;
+    jy += 4 * (days / 1461);
+    days %= 1461;
+    if days > 365 {
+        jy += (days - 1) / 365;
+        days = (days - 1) % 365;
+    }
+    let (jm, jd) = if days < 186 {
+        (1 + (days / 31), 1 + (days % 31))
+    } else {
+        (7 + ((days - 186) / 30), 1 + ((days - 186) % 30))
+    };
+    (jy, jm as u32, jd as u32)
+}
+
+fn parse_recording_jalali_datetime(filename: &str) -> (String, String) {
+    // Expected format: YYYYMMDD-HHMMSS-<lang>.wav
+    let bytes = filename.as_bytes();
+    if bytes.len() >= 15 && bytes[8] == b'-' {
+        let parse_num = |start: usize, end: usize| -> Option<u32> {
+            std::str::from_utf8(&bytes[start..end]).ok()?.parse().ok()
+        };
+        if let (Some(gy), Some(gm), Some(gd), Some(hh), Some(mm), Some(ss)) = (
+            parse_num(0, 4),
+            parse_num(4, 6),
+            parse_num(6, 8),
+            parse_num(9, 11),
+            parse_num(11, 13),
+            parse_num(13, 15),
+        ) {
+            if (1..=12).contains(&gm) && (1..=31).contains(&gd) {
+                let (jy, jm, jd) = gregorian_to_jalali(gy as i32, gm, gd);
+                return (
+                    format!("{jy:04} / {jm:02} / {jd:02}"),
+                    format!("{hh:02}:{mm:02}:{ss:02}"),
+                );
+            }
+        }
+    }
+    (String::new(), String::new())
 }
 
 fn directory_size_and_count(dir: &Path) -> (u64, u64) {
@@ -80,11 +136,14 @@ pub fn list_recordings_in_dir(recordings_dir: &Path) -> Vec<RecordingInfo> {
             .and_then(|n| n.to_str())
             .unwrap_or("recording.wav")
             .to_string();
+        let (jalali_date, recorded_time) = parse_recording_jalali_datetime(&filename);
         items.push(RecordingInfo {
             filename,
             path: path.to_string_lossy().to_string(),
             size_bytes,
             size_mb: bytes_to_mb(size_bytes),
+            jalali_date,
+            recorded_time,
         });
     }
     items.sort_by(|a, b| b.filename.cmp(&a.filename));
@@ -161,5 +220,14 @@ mod tests {
         assert_eq!(count, 2);
 
         let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn converts_gregorian_to_jalali_accurately() {
+        assert_eq!(gregorian_to_jalali(2026, 12, 30), (1405, 10, 9));
+        assert_eq!(gregorian_to_jalali(2026, 3, 21), (1405, 1, 1));
+        let (date, time) = parse_recording_jalali_datetime("20261230-225541-fa.wav");
+        assert_eq!(date, "1405 / 10 / 09");
+        assert_eq!(time, "22:55:41");
     }
 }

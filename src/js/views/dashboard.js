@@ -166,6 +166,18 @@ export function updateDashboardStorage(storage) {
   }
 }
 
+export function setDashboardRescanBusy(busy) {
+  const btn = document.getElementById("btnRefresh");
+  if (!btn) {
+    return;
+  }
+  btn.disabled = Boolean(busy);
+  const label = btn.querySelector("span");
+  if (label) {
+    label.textContent = busy ? "در حال بررسی..." : "بررسی مجدد";
+  }
+}
+
 export function updateDashboardModels(models) {
   const listEl = document.getElementById("dashboardModelsList");
   const badgeEl = document.getElementById("dashboardHealthBadge");

@@ -227,6 +227,9 @@ fn handle_session_events(
     for event in events {
         match event {
             tinyasr::Event::Partial { open, tail } => {
+                if type_output {
+                    continue;
+                }
                 let open_words = convert_words(open);
                 let tail_words = convert_words(tail);
                 let open_text = join_words(&open_words);
@@ -247,6 +250,52 @@ fn handle_session_events(
                 );
             }
             tinyasr::Event::Commit(committed) => {
+                if type_output {
+                    // Nava Bar dictation: skip word-level timestamps & transcript IPC events.
+                    let word_count = committed.len() as u64;
+                    let mut text = String::new();
+                    for w in committed {
+                        if w.text.is_empty() {
+                            continue;
+                        }
+                        if !text.is_empty() && !w.join {
+                            text.push(' ');
+                        }
+                        text.push_str(&w.text);
+                    }
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    #[cfg(debug_assertions)]
+                    eprintln!(
+                        "[nava-dictation] commit (type_output=true): words={word_count} chars={}",
+                        text.chars().count()
+                    );
+                    let state = app.state::<AppState>();
+                    let locked = state.typer.lock().ok().and_then(|t| t.locked());
+                    match typer::insert_unicode_text(&text, locked) {
+                        Ok(InsertOutcome::Inserted { target_title }) => {
+                            *total_words = total_words.saturating_add(word_count);
+                            if !target_title.is_empty() {
+                                *last_target = target_title;
+                            }
+                        }
+                        Ok(InsertOutcome::LockedWindowClosed) => {
+                            if let Ok(mut t) = state.typer.lock() {
+                                t.unlock();
+                            }
+                            let _ = app.emit(
+                                DICTATION_ALERT_EVENT,
+                                "پنجره قفل‌شده بسته شده است؛ قفل لغو شد.",
+                            );
+                        }
+                        Err(err) => {
+                            let _ = app.emit(DICTATION_ALERT_EVENT, err);
+                        }
+                    }
+                    continue;
+                }
+
                 let words = convert_words(committed);
                 let text = join_words(&words);
                 if text.trim().is_empty() {
@@ -268,34 +317,9 @@ fn handle_session_events(
                         tail: String::new(),
                     },
                 );
-                if type_output {
-                    let state = app.state::<AppState>();
-                    let locked = state.typer.lock().ok().and_then(|t| t.locked());
-                    match typer::insert_unicode_text(&text, locked) {
-                        Ok(InsertOutcome::Inserted { target_title }) => {
-                            *total_words = total_words.saturating_add(payload.words.len() as u64);
-                            if !target_title.is_empty() {
-                                *last_target = target_title;
-                            }
-                        }
-                        Ok(InsertOutcome::LockedWindowClosed) => {
-                            if let Ok(mut t) = state.typer.lock() {
-                                t.unlock();
-                            }
-                            let _ = app.emit(
-                                DICTATION_ALERT_EVENT,
-                                "پنجره قفل‌شده بسته شده است؛ قفل لغو شد.",
-                            );
-                        }
-                        Err(err) => {
-                            let _ = app.emit(DICTATION_ALERT_EVENT, err);
-                        }
-                    }
-                } else {
-                    *total_words = total_words.saturating_add(payload.words.len() as u64);
-                    if last_target.is_empty() {
-                        *last_target = "Nava Playground".to_string();
-                    }
+                *total_words = total_words.saturating_add(payload.words.len() as u64);
+                if last_target.is_empty() {
+                    *last_target = "Nava Playground".to_string();
                 }
             }
             _ => {}
@@ -345,11 +369,7 @@ pub fn start_dictation_loop(
         "window" => {
             // Note: cpal 0.15 default_output_device captures all desktop audio.
             // Per-process loopback (AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK) is not yet wired,
-            // so we gracefully fall back to default desktop loopback and notify the UI.
-            let _ = app.emit(
-                DICTATION_ALERT_EVENT,
-                "ضبط اختصاصی یک پنجره هنوز با COM Process Loopback متصل نشده است؛ صدای کل دسکتاپ ضبط می‌شود.",
-            );
+            // so we gracefully fall back to default desktop loopback without emitting a red error.
             let dev = loopback::find_default_loopback_device()?;
             let cfg = dev
                 .default_output_config()
@@ -387,6 +407,11 @@ pub fn start_dictation_loop(
     let gain_bits = controller.gain_bits.clone();
     let monitor_flag = controller.monitor_enabled.clone();
     let is_mic_source = capture_source == "mic";
+
+    #[cfg(debug_assertions)]
+    eprintln!(
+        "[nava-dictation] start: type_output={type_output} lang={language} source={capture_source} device={device_name:?}"
+    );
 
     recording_flag.store(true, Ordering::SeqCst);
     controller.stop_flag = Some(stop_flag);
@@ -561,7 +586,8 @@ pub fn start_dictation_loop(
         let mut samples_16k_buf: Vec<f32> = Vec::with_capacity(4096);
         let mut total_words = 0u64;
         let mut last_target = String::new();
-        let mut recorder = if save_recordings {
+        // Always save Nava Bar recordings (type_output == true) to the Library folder.
+        let mut recorder = if type_output || save_recordings {
             WavRecorder::create_in_dir(&config::recordings_dir(), &lang_norm).ok()
         } else {
             None

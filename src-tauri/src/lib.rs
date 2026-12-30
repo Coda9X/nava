@@ -31,6 +31,8 @@ use typer::{CueKind, TyperState};
 pub struct AppState {
     pub quitting: AtomicBool,
     pub floating_busy: AtomicBool,
+    pub scan_in_flight: AtomicBool,
+    pub cached_models: Mutex<Vec<models::ModelInfo>>,
     pub config: Mutex<AppConfig>,
     pub asr_engine: Mutex<AsrEngine>,
     pub stats: Mutex<AppStats>,
@@ -134,6 +136,8 @@ pub fn run() {
         .manage(AppState {
             quitting: AtomicBool::new(false),
             floating_busy: AtomicBool::new(false),
+            scan_in_flight: AtomicBool::new(false),
+            cached_models: Mutex::new(Vec::new()),
             config: Mutex::new(initial_config),
             asr_engine: Mutex::new(AsrEngine::default()),
             stats: Mutex::new(initial_stats),

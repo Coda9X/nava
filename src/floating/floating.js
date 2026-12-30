@@ -134,10 +134,16 @@ function positionMenu(menu, trigger, direction) {
   }
 }
 
-async function toggleMenu(menu, trigger, refreshFn) {
+function predictExpandDirection() {
+  const winMidY = window.screenY + window.outerHeight / 2;
+  const screenMidY = (window.screen?.availTop || 0) + (window.screen?.availHeight || 900) / 2;
+  return winMidY < screenMidY ? "down" : "up";
+}
+
+function toggleMenu(menu, trigger, refreshFn) {
   const isOpen = menu.classList.contains("open");
   if (isOpen) {
-    await closeAllMenus();
+    closeAllMenus();
     return;
   }
   // Close sibling menu cleanly without collapsing the window twice
@@ -146,33 +152,47 @@ async function toggleMenu(menu, trigger, refreshFn) {
   micTrigger.classList.remove("is-open");
   modelTrigger.classList.remove("is-open");
 
-  if (refreshFn) {
-    await refreshFn();
-  }
+  const revealMenu = (direction) => {
+    requestAnimationFrame(() => {
+      positionMenu(menu, trigger, direction);
+      menu.classList.add("open");
+      trigger.classList.add("is-open");
+    });
+  };
 
-  let direction = "up";
   if (!state.menuExpanded) {
-    try {
-      const res = await invoke("set_floating_menu_expanded", {
-        expanded: true,
-        extraHeight: MENU_EXTRA_HEIGHT,
+    const predictedDir = predictExpandDirection();
+    // Anchor the bar to its edge SYNCHRONOUSLY before resizing so it never jumps mid-frame!
+    barStage.classList.toggle("menu-open-up", predictedDir === "up");
+    barStage.classList.toggle("menu-open-down", predictedDir === "down");
+    state.menuExpanded = true;
+    invoke("set_floating_menu_expanded", {
+      expanded: true,
+      extraHeight: MENU_EXTRA_HEIGHT,
+    })
+      .then((res) => {
+        if (!state.menuExpanded) {
+          return;
+        }
+        const direction = res === "down" || res === "up" ? res : predictedDir;
+        barStage.classList.toggle("menu-open-up", direction === "up");
+        barStage.classList.toggle("menu-open-down", direction === "down");
+        revealMenu(direction);
+      })
+      .catch(() => {
+        if (state.menuExpanded) {
+          revealMenu(predictedDir);
+        }
       });
-      if (res === "down" || res === "up") {
-        direction = res;
-      }
-      state.menuExpanded = true;
-    } catch (_err) {}
+  } else {
+    const direction = barStage.classList.contains("menu-open-down") ? "down" : "up";
+    revealMenu(direction);
   }
 
-  barStage.classList.toggle("menu-open-up", direction === "up");
-  barStage.classList.toggle("menu-open-down", direction === "down");
-
-  // Wait one frame for layout to reflect expanded window bounds
-  requestAnimationFrame(() => {
-    positionMenu(menu, trigger, direction);
-    menu.classList.add("open");
-    trigger.classList.add("is-open");
-  });
+  // Silently refresh list in the background without blocking menu open.
+  if (refreshFn) {
+    refreshFn().catch(() => {});
+  }
 }
 
 async function expandFromDock() {
@@ -273,6 +293,12 @@ function applyBarAppearance(config) {
   applyHardeningGuard(config?.disableDevtools);
   const theme = config?.theme === "light" ? "light" : "dark";
   document.documentElement.setAttribute("data-theme", theme);
+  if (config?.selectedLanguage && config.selectedLanguage !== state.selectedModel) {
+    state.selectedModel = config.selectedLanguage;
+    if (state.models.length > 0) {
+      renderModelMenu();
+    }
+  }
   const fb = config?.floatingBar || {};
   const scalePercent = Math.max(70, Math.min(150, Number(fb.scalePercent ?? 100)));
   const radiusPx = Math.max(0, Math.min(40, Number(fb.radiusPx ?? 24)));
@@ -420,6 +446,15 @@ function renderModelMenu() {
       state.selectedModel = lang;
       renderModelMenu();
       closeAllMenus();
+      // Persist selected language to config.json so main app & Nava Bar stay in sync.
+      invoke("get_config")
+        .then((cfg) => {
+          if (cfg && cfg.selectedLanguage !== lang) {
+            return invoke("save_config", { config: { ...cfg, selectedLanguage: lang } });
+          }
+          return null;
+        })
+        .catch(() => {});
     });
     modelMenu.appendChild(btn);
   }
@@ -427,7 +462,14 @@ function renderModelMenu() {
 
 async function loadMics() {
   try {
-    state.mics = (await invoke("list_mic_devices")) || [];
+    const next = (await invoke("list_mic_devices")) || [];
+    const same =
+      next.length === state.mics.length &&
+      next.every((m, i) => m.name === state.mics[i].name && m.isDefault === state.mics[i].isDefault);
+    if (same && micMenu.children.length > 0) {
+      return;
+    }
+    state.mics = next;
   } catch (_err) {
     state.mics = [];
   }
@@ -436,7 +478,14 @@ async function loadMics() {
 
 async function loadModels() {
   try {
-    state.models = (await invoke("list_installed_asr_models")) || [];
+    const next = (await invoke("list_installed_asr_models")) || [];
+    const same =
+      next.length === state.models.length &&
+      next.every((m, i) => m.code === state.models[i].code && m.filename === state.models[i].filename);
+    if (same && modelMenu.children.length > 0) {
+      return;
+    }
+    state.models = next;
   } catch (_err) {
     state.models = [];
   }
@@ -611,6 +660,10 @@ async function bootstrap() {
       if (event.payload) {
         applyBarAppearance(event.payload);
       }
+    });
+
+    await eventApi.listen("models-updated", () => {
+      loadModels();
     });
   }
 
