@@ -18,17 +18,21 @@ function fileBaseName(filePath) {
 
 export function renderPlaygroundView(
   container,
-  { onSelectFile, onTranscribe, onCopyText }
+  { onSelectFile, onTranscribe, onCopyText, onToggleStream }
 ) {
   container.innerHTML = `
     <div class="page-header">
       <div>
         <h1 class="page-title">پلی‌گراند</h1>
-        <p class="page-subtitle">تست آفلاین تبدیل فایل صوتی به متن (ASR) با زمان‌بندی دقیق کلمات</p>
+        <p class="page-subtitle">تست آفلاین تبدیل فایل صوتی یا استریم زنده میکروفون به متن</p>
+      </div>
+      <div class="toolbar-group">
+        <button class="btn btn-toggle active" id="modeFileBtn" type="button">فایل صوتی</button>
+        <button class="btn btn-toggle" id="modeStreamBtn" type="button">میکروفون زنده</button>
       </div>
     </div>
 
-    <div class="card playground-controls">
+    <div class="card playground-controls" id="playgroundFileControls">
       <div class="field-group">
         <label class="field-label" for="playgroundModelSelect">مدل زبان</label>
         <select class="text-input select-input" id="playgroundModelSelect"></select>
@@ -53,13 +57,72 @@ export function renderPlaygroundView(
       </div>
     </div>
 
+    <div class="card playground-controls hidden" id="playgroundStreamControls">
+      <div class="field-group">
+        <label class="field-label" for="playgroundStreamModelSelect">مدل زبان</label>
+        <select class="text-input select-input" id="playgroundStreamModelSelect"></select>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="playgroundMicSelect">میکروفون ورودی</label>
+        <select class="text-input select-input" id="playgroundMicSelect"></select>
+      </div>
+
+      <div class="playground-submit">
+        <button class="btn btn-primary" id="btnStreamToggle" type="button">
+          ${renderIcon("playground")}
+          <span id="btnStreamLabel">شروع استریم</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="card hidden" id="playgroundLevelCard">
+      <div class="stat-top" style="margin-bottom:6px">
+        <span>سطح صدای میکروفون</span>
+        <span id="playgroundStreamStateLabel">آماده</span>
+      </div>
+      <div class="progress-bar" style="margin-top:0">
+        <div class="progress-fill" id="playgroundLevelBar" style="width:0%"></div>
+      </div>
+    </div>
+
     <div class="card" id="playgroundOutputCard"></div>
   `;
+
+  const modeFileBtn = container.querySelector("#modeFileBtn");
+  const modeStreamBtn = container.querySelector("#modeStreamBtn");
+  const fileControls = container.querySelector("#playgroundFileControls");
+  const streamControls = container.querySelector("#playgroundStreamControls");
+  const levelCard = container.querySelector("#playgroundLevelCard");
+
+  modeFileBtn.addEventListener("click", () => {
+    modeFileBtn.classList.add("active");
+    modeStreamBtn.classList.remove("active");
+    fileControls.classList.remove("hidden");
+    streamControls.classList.add("hidden");
+    levelCard.classList.add("hidden");
+  });
+
+  modeStreamBtn.addEventListener("click", () => {
+    modeStreamBtn.classList.add("active");
+    modeFileBtn.classList.remove("active");
+    streamControls.classList.remove("hidden");
+    levelCard.classList.remove("hidden");
+    fileControls.classList.add("hidden");
+  });
 
   container.querySelector("#btnPickAudio").addEventListener("click", onSelectFile);
   container.querySelector("#btnTranscribe").addEventListener("click", () => {
     const select = container.querySelector("#playgroundModelSelect");
     onTranscribe(select ? select.value : "");
+  });
+  container.querySelector("#btnStreamToggle").addEventListener("click", () => {
+    const modelSel = container.querySelector("#playgroundStreamModelSelect");
+    const micSel = container.querySelector("#playgroundMicSelect");
+    onToggleStream({
+      language: modelSel ? modelSel.value : "",
+      deviceName: micSel && micSel.value ? micSel.value : null,
+    });
   });
   container.addEventListener("click", (event) => {
     const copyBtn = event.target.closest("#btnCopyTranscript");
@@ -70,24 +133,29 @@ export function renderPlaygroundView(
 }
 
 export function updatePlaygroundModels(models, selectedLanguage) {
-  const select = document.getElementById("playgroundModelSelect");
+  const selects = [
+    document.getElementById("playgroundModelSelect"),
+    document.getElementById("playgroundStreamModelSelect"),
+  ].filter(Boolean);
   const transcribeBtn = document.getElementById("btnTranscribe");
-  if (!select) {
-    return;
-  }
+  const streamBtn = document.getElementById("btnStreamToggle");
 
   const list = models || [];
   if (list.length === 0) {
-    select.innerHTML = '<option value="">مدل تاییدشده‌ای نصب نیست</option>';
-    select.disabled = true;
+    selects.forEach((select) => {
+      select.innerHTML = '<option value="">مدل تاییدشده‌ای نصب نیست</option>';
+      select.disabled = true;
+    });
     if (transcribeBtn) {
       transcribeBtn.disabled = true;
+    }
+    if (streamBtn) {
+      streamBtn.disabled = true;
     }
     return;
   }
 
-  select.disabled = false;
-  select.innerHTML = list
+  const options = list
     .map((model) => {
       const label =
         model.nameFa === model.nameEn
@@ -98,8 +166,58 @@ export function updatePlaygroundModels(models, selectedLanguage) {
     })
     .join("");
 
-  if (selectedLanguage) {
-    select.value = selectedLanguage;
+  selects.forEach((select) => {
+    select.disabled = false;
+    select.innerHTML = options;
+    if (selectedLanguage) {
+      select.value = selectedLanguage;
+    }
+  });
+  if (streamBtn) {
+    streamBtn.disabled = false;
+  }
+}
+
+export function updatePlaygroundMics(devices) {
+  const select = document.getElementById("playgroundMicSelect");
+  if (!select) {
+    return;
+  }
+  const list = devices || [];
+  if (list.length === 0) {
+    select.innerHTML = '<option value="">میکروفونی یافت نشد</option>';
+    select.disabled = true;
+    return;
+  }
+  select.disabled = false;
+  select.innerHTML = list
+    .map(
+      (d) =>
+        `<option value="${d.name}" ${d.isDefault ? "selected" : ""}>${d.name}</option>`
+    )
+    .join("");
+}
+
+export function updatePlaygroundStreamState(recording) {
+  const label = document.getElementById("btnStreamLabel");
+  const stateLabel = document.getElementById("playgroundStreamStateLabel");
+  const levelBar = document.getElementById("playgroundLevelBar");
+  if (label) {
+    label.textContent = recording ? "توقف استریم" : "شروع استریم";
+  }
+  if (stateLabel) {
+    stateLabel.textContent = recording ? "در حال شنیدن..." : "آماده";
+  }
+  if (!recording && levelBar) {
+    levelBar.style.width = "0%";
+  }
+}
+
+export function updatePlaygroundMicLevel(level) {
+  const levelBar = document.getElementById("playgroundLevelBar");
+  if (levelBar) {
+    const pct = Math.max(0, Math.min(100, Number(level) * 180));
+    levelBar.style.width = `${pct.toFixed(0)}%`;
   }
 }
 
@@ -139,7 +257,7 @@ export function renderPlaygroundEmpty(hasModels) {
         ${renderIcon("playground", "icon-lg")}
       </div>
       <h3>آماده برای تبدیل صوت به متن</h3>
-      <p class="page-subtitle">فرمت‌های پشتیبانی‌شده: WAV، MP3، M4A، AAC، OGG و Opus (تلگرام) — پردازش کاملاً آفلاین.</p>
+      <p class="page-subtitle">فایل صوتی انتخاب کنید یا با حالت «میکروفون زنده» صحبت کنید — کاملاً آفلاین.</p>
     </div>
   `;
 }

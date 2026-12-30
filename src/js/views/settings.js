@@ -58,6 +58,13 @@ export function renderSettingsView(
         </div>
         <button class="btn" id="btnCheckUpdates" type="button">بررسی آپدیت</button>
       </div>
+      <div class="setting-row">
+        <div>
+          <div class="row-title">گزارش خطا و پشتیبانی</div>
+          <div class="page-subtitle">غیرفعال در نسخه آزمایشی — ارسال لاگ دسکتاپ به t.me/itscoda_9x</div>
+        </div>
+        <button class="btn" type="button" disabled title="به‌زودی فعال می‌شود">گزارش باگ</button>
+      </div>
     </div>
 
     <div class="card">

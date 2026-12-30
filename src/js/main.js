@@ -2,6 +2,7 @@ import { ipc, listenEvent } from "./ipc.js";
 import { showToast } from "./toast.js";
 import { renderTitlebar, updateTitlebarVersion } from "./components/titlebar.js";
 import { renderSidebar, updateSidebarThemeLabel } from "./components/sidebar.js";
+import { showCrashModal } from "./components/crash_modal.js";
 import {
   renderDashboardView,
   updateDashboardModels,
@@ -15,8 +16,11 @@ import {
   renderPlaygroundResult,
   renderPlaygroundView,
   resetPlaygroundTranscribeButton,
+  updatePlaygroundMicLevel,
+  updatePlaygroundMics,
   updatePlaygroundModels,
   updatePlaygroundSelectedFile,
+  updatePlaygroundStreamState,
 } from "./views/playground.js";
 import { renderLibraryView } from "./views/library.js";
 import { renderStatsView, updateStatsView } from "./views/stats.js";
@@ -43,6 +47,11 @@ const appState = {
   installedAsrModels: [],
   selectedAudioPath: null,
   lastTranscriptText: "",
+  lastModels: [],
+  streamRecording: false,
+  streamWords: [],
+  streamText: "",
+  streamDurationMs: 0,
   config: {
     theme: "dark",
     autoCheckUpdates: true,
@@ -89,8 +98,12 @@ function switchView(viewId) {
 
 async function refreshInstalledAsrModels() {
   try {
-    const models = await ipc.listInstalledAsrModels();
+    const [models, mics] = await Promise.all([
+      ipc.listInstalledAsrModels(),
+      ipc.listMicDevices(),
+    ]);
     appState.installedAsrModels = models || [];
+    updatePlaygroundMics(mics || []);
   } catch (_err) {
     appState.installedAsrModels = [];
   }
@@ -99,6 +112,32 @@ async function refreshInstalledAsrModels() {
   updatePlaygroundSelectedFile(appState.selectedAudioPath, hasModels);
   if (!appState.lastTranscriptText) {
     renderPlaygroundEmpty(hasModels);
+  }
+}
+
+async function handleTogglePlaygroundStream({ language, deviceName }) {
+  try {
+    if (appState.streamRecording) {
+      await ipc.pauseDictation();
+      appState.streamRecording = false;
+      updatePlaygroundStreamState(false);
+      await refreshLocalStats();
+    } else {
+      if (!language) {
+        showToast("مدل زبان را انتخاب کنید.");
+        return;
+      }
+      appState.streamWords = [];
+      appState.streamText = "";
+      appState.streamDurationMs = 0;
+      await ipc.startPlaygroundStream({ deviceName, language });
+      appState.streamRecording = true;
+      updatePlaygroundStreamState(true);
+    }
+  } catch (err) {
+    appState.streamRecording = false;
+    updatePlaygroundStreamState(false);
+    showToast(typeof err === "string" ? err : "خطا در استریم میکروفون.");
   }
 }
 
@@ -246,14 +285,18 @@ async function handleToggleProxy() {
 }
 
 async function refreshModelsAndStorage(announce = false) {
+  if (appState.lastModels.length > 0) {
+    updateModelsView(appState.lastModels, true);
+  }
   try {
     const [models, storage] = await Promise.all([
       ipc.scanModels(),
       ipc.getStorageStats(),
     ]);
     if (models) {
+      appState.lastModels = models;
       updateDashboardModels(models);
-      updateModelsView(models);
+      updateModelsView(models, false);
     }
     if (storage) {
       updateDashboardStorage(storage);
@@ -443,6 +486,7 @@ async function bootstrap() {
     onSelectFile: handlePickPlaygroundAudio,
     onTranscribe: handleTranscribeAudio,
     onCopyText: handleCopyTranscript,
+    onToggleStream: handleTogglePlaygroundStream,
   });
   renderLibraryView(document.getElementById("view-library"));
   renderModelsView(document.getElementById("view-models"), {
@@ -492,6 +536,51 @@ async function bootstrap() {
       appState.downloadProgress[payload.filename] = payload;
     }
     renderCatalog();
+  });
+
+  await listenEvent("crash-report", (event) => {
+    showCrashModal(event.payload);
+  });
+
+  await listenEvent("floating-audio-level", (event) => {
+    if (appState.streamRecording) {
+      updatePlaygroundMicLevel(event.payload);
+    }
+  });
+
+  await listenEvent("dictation-state", (event) => {
+    const snap = event.payload;
+    if (snap && appState.streamRecording && !snap.recording) {
+      appState.streamRecording = false;
+      updatePlaygroundStreamState(false);
+    }
+  });
+
+  await listenEvent("playground-transcript", (event) => {
+    if (!appState.streamRecording) {
+      return;
+    }
+    const chunk = event.payload;
+    if (!chunk || !chunk.text) {
+      return;
+    }
+    const offset = appState.streamDurationMs;
+    const shifted = (chunk.words || []).map((w) => ({
+      ...w,
+      startMs: Number(w.startMs) + offset,
+      endMs: Number(w.endMs) + offset,
+    }));
+    appState.streamWords.push(...shifted);
+    appState.streamText = [appState.streamText, chunk.text]
+      .filter(Boolean)
+      .join(" ");
+    appState.streamDurationMs += Number(chunk.durationMs) || 0;
+    appState.lastTranscriptText = appState.streamText;
+    renderPlaygroundResult({
+      text: appState.streamText,
+      words: appState.streamWords,
+      durationMs: appState.streamDurationMs,
+    });
   });
 
   await refreshModelsAndStorage(false);

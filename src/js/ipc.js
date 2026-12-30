@@ -36,6 +36,9 @@ export const ipc = {
   saveFloatingPosition: (x, y) => safeInvoke("save_floating_position", { x, y }),
   listMicDevices: () => safeInvoke("list_mic_devices"),
   toggleMicMute: () => safeInvoke("toggle_mic_mute"),
+  startPlaygroundStream: ({ deviceName, language }) =>
+    safeInvoke("start_playground_stream", { deviceName, language }),
+  pauseDictation: () => safeInvoke("pause_dictation"),
   getDictationState: () => safeInvoke("get_dictation_state"),
   toggleTargetLock: () => safeInvoke("toggle_target_lock"),
   getTargetLock: () => safeInvoke("get_target_lock"),

@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter, Manager};
 pub const AUDIO_LEVEL_EVENT: &str = "floating-audio-level";
 pub const DICTATION_STATE_EVENT: &str = "dictation-state";
 pub const DICTATION_ALERT_EVENT: &str = "dictation-alert";
+pub const PLAYGROUND_TRANSCRIPT_EVENT: &str = "playground-transcript";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +148,7 @@ pub fn start_dictation_loop(
     device_name: Option<String>,
     language: String,
     sound_enabled: bool,
+    type_output: bool,
 ) -> Result<DictationStateSnapshot, String> {
     if controller.is_recording() {
         return Ok(controller.snapshot());
@@ -283,30 +285,39 @@ pub fn start_dictation_loop(
                             };
                             if let Some(res) = transcript {
                                 if !res.text.trim().is_empty() {
-                                    let locked = state
-                                        .typer
-                                        .lock()
-                                        .ok()
-                                        .and_then(|t| t.locked());
-                                    match typer::insert_unicode_text(&res.text, locked) {
-                                        Ok(InsertOutcome::Inserted { target_title }) => {
-                                            total_words =
-                                                total_words.saturating_add(res.words.len() as u64);
-                                            if !target_title.is_empty() {
-                                                last_target = target_title;
+                                    let _ = app.emit(PLAYGROUND_TRANSCRIPT_EVENT, &res);
+                                    if type_output {
+                                        let locked = state
+                                            .typer
+                                            .lock()
+                                            .ok()
+                                            .and_then(|t| t.locked());
+                                        match typer::insert_unicode_text(&res.text, locked) {
+                                            Ok(InsertOutcome::Inserted { target_title }) => {
+                                                total_words = total_words
+                                                    .saturating_add(res.words.len() as u64);
+                                                if !target_title.is_empty() {
+                                                    last_target = target_title;
+                                                }
+                                            }
+                                            Ok(InsertOutcome::LockedWindowClosed) => {
+                                                if let Ok(mut t) = state.typer.lock() {
+                                                    t.unlock();
+                                                }
+                                                let _ = app.emit(
+                                                    DICTATION_ALERT_EVENT,
+                                                    "پنجره قفل‌شده بسته شده است؛ قفل لغو شد.",
+                                                );
+                                            }
+                                            Err(err) => {
+                                                let _ = app.emit(DICTATION_ALERT_EVENT, err);
                                             }
                                         }
-                                        Ok(InsertOutcome::LockedWindowClosed) => {
-                                            if let Ok(mut t) = state.typer.lock() {
-                                                t.unlock();
-                                            }
-                                            let _ = app.emit(
-                                                DICTATION_ALERT_EVENT,
-                                                "پنجره قفل‌شده بسته شده است؛ قفل لغو شد.",
-                                            );
-                                        }
-                                        Err(err) => {
-                                            let _ = app.emit(DICTATION_ALERT_EVENT, err);
+                                    } else {
+                                        total_words =
+                                            total_words.saturating_add(res.words.len() as u64);
+                                        if last_target.is_empty() {
+                                            last_target = "Nava Playground".to_string();
                                         }
                                     }
                                 }

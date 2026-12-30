@@ -1,14 +1,17 @@
 import { renderIcon } from "../icons.js";
 import { renderLanguageBadge } from "../flags.js";
 
-function installedBadgeMarkup(model) {
+function installedBadgeMarkup(model, checking) {
+  if (checking) {
+    return '<span class="badge warn"><span class="row-spinner"></span><span>بررسی...</span></span>';
+  }
   if (model.status === "ok") {
-    return '<span class="badge ok">نصب‌شده</span>';
+    return `<span class="badge ok">${renderIcon("check")}<span>نصب‌شده</span></span>`;
   }
   return '<span class="badge err">آسیب‌دیده</span>';
 }
 
-function installedItemMarkup(model) {
+function installedItemMarkup(model, checking) {
   const titleText =
     model.nameFa === model.nameEn
       ? model.nameEn
@@ -16,9 +19,10 @@ function installedItemMarkup(model) {
   const sizeLabel = model.installed
     ? `${Number(model.sizeMb).toFixed(2)} MB`
     : "—";
+  const verifiedClass = !checking && model.status === "ok" ? " verified" : "";
 
   return `
-    <div class="row-item">
+    <div class="row-item${verifiedClass}">
       <div class="row-main">
         ${renderLanguageBadge(model.code)}
         <div>
@@ -28,7 +32,7 @@ function installedItemMarkup(model) {
       </div>
       <div class="row-meta">
         <span>${sizeLabel}</span>
-        ${installedBadgeMarkup(model)}
+        ${installedBadgeMarkup(model, checking)}
       </div>
     </div>
   `;
@@ -76,8 +80,9 @@ function remoteActionMarkup(model, progress) {
 function remoteItemMarkup(model, progressMap) {
   const progress = progressMap[model.filename] || null;
   const displayCode = model.slug.slice(0, 6);
+  const verifiedClass = model.installed ? " verified" : "";
   return `
-    <div class="row-item">
+    <div class="row-item${verifiedClass}">
       <div class="row-main">
         ${renderLanguageBadge(model.slug, displayCode)}
         <div>
@@ -183,14 +188,16 @@ export function updateRefreshButtonState(loading) {
   }
 }
 
-export function updateModelsView(models) {
+export function updateModelsView(models, checking = false) {
   const installedList = document.getElementById("installedModelsList");
   if (!installedList) {
     return;
   }
   const installed = (models || []).filter((model) => model.installed);
   if (installed.length > 0) {
-    installedList.innerHTML = installed.map(installedItemMarkup).join("");
+    installedList.innerHTML = installed
+      .map((model) => installedItemMarkup(model, checking))
+      .join("");
   } else {
     installedList.innerHTML = `
       <div class="row-item">

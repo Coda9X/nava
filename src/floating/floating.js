@@ -1,5 +1,6 @@
 const core = window.__TAURI__?.core;
 const eventApi = window.__TAURI__?.event;
+const windowApi = window.__TAURI__?.window;
 
 async function invoke(cmd, args = {}) {
   if (!core) {
@@ -9,19 +10,43 @@ async function invoke(cmd, args = {}) {
 }
 
 const barEl = document.getElementById("floatingBar");
+const dragHandle = document.getElementById("dragHandle");
 const btnRecord = document.getElementById("btnRecord");
 const pulseRing = document.getElementById("pulseRing");
-const micSelect = document.getElementById("micSelect");
 const btnMute = document.getElementById("btnMute");
-const modelSelect = document.getElementById("modelSelect");
 const btnLock = document.getElementById("btnLock");
 const btnCloseBar = document.getElementById("btnCloseBar");
+const micTrigger = document.getElementById("micTrigger");
+const micTriggerText = document.getElementById("micTriggerText");
+const micMenu = document.getElementById("micMenu");
+const modelTrigger = document.getElementById("modelTrigger");
+const modelTriggerText = document.getElementById("modelTriggerText");
+const modelMenu = document.getElementById("modelMenu");
 
 const state = {
   recording: false,
   muted: false,
   locked: false,
+  selectedMic: null,
+  selectedModel: "",
+  mics: [],
+  models: [],
 };
+
+function closeAllMenus() {
+  micMenu.classList.remove("open");
+  modelMenu.classList.remove("open");
+}
+
+function toggleMenu(menu, trigger) {
+  const isOpen = menu.classList.contains("open");
+  closeAllMenus();
+  if (!isOpen) {
+    const rect = trigger.getBoundingClientRect();
+    menu.style.left = `${Math.max(4, rect.left)}px`;
+    menu.classList.add("open");
+  }
+}
 
 function applyBarAppearance(config) {
   const theme = config?.theme === "light" ? "light" : "dark";
@@ -54,42 +79,115 @@ function updateLockUI(info) {
     : "قفل پنجره هدف";
 }
 
+function renderMicMenu() {
+  if (state.mics.length === 0) {
+    micTriggerText.textContent = "بدون میکروفون";
+    micTrigger.title = "میکروفونی یافت نشد";
+    micMenu.innerHTML = '<div class="popover-item">میکروفونی یافت نشد</div>';
+    return;
+  }
+  const active =
+    state.mics.find((m) => m.name === state.selectedMic) ||
+    state.mics.find((m) => m.isDefault) ||
+    state.mics[0];
+  state.selectedMic = active.name;
+  micTriggerText.textContent = active.name;
+  micTrigger.title = active.name;
+  micMenu.innerHTML = state.mics
+    .map(
+      (m) => `
+      <button class="popover-item ${m.name === state.selectedMic ? "active" : ""}" data-mic="${m.name}" type="button" title="${m.name}">
+        ${m.name}
+      </button>
+    `
+    )
+    .join("");
+  micMenu.querySelectorAll("[data-mic]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.selectedMic = btn.dataset.mic;
+      renderMicMenu();
+      closeAllMenus();
+    });
+  });
+}
+
+function renderModelMenu() {
+  if (state.models.length === 0) {
+    modelTriggerText.textContent = "مدلی نیست";
+    modelTrigger.title = "هیچ مدل تاییدشده‌ای نصب نیست";
+    modelMenu.innerHTML = '<div class="popover-item">مدلی نصب نیست</div>';
+    return;
+  }
+  const active =
+    state.models.find((m) => m.code.split("-")[0] === state.selectedModel) ||
+    state.models[0];
+  state.selectedModel = active.code.split("-")[0];
+  const activeTitle = active.nameFa === active.nameEn ? active.nameEn : active.nameFa;
+  modelTriggerText.textContent = activeTitle;
+  modelTrigger.title = `${activeTitle} (${active.filename})`;
+  modelMenu.innerHTML = state.models
+    .map((m) => {
+      const lang = m.code.split("-")[0];
+      const title = m.nameFa === m.nameEn ? m.nameEn : m.nameFa;
+      return `
+        <button class="popover-item ${lang === state.selectedModel ? "active" : ""}" data-lang="${lang}" type="button" title="${m.filename}">
+          ${title} (${m.filename})
+        </button>
+      `;
+    })
+    .join("");
+  modelMenu.querySelectorAll("[data-lang]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.selectedModel = btn.dataset.lang;
+      renderModelMenu();
+      closeAllMenus();
+    });
+  });
+}
+
 async function loadMics() {
   try {
-    const devices = (await invoke("list_mic_devices")) || [];
-    if (devices.length === 0) {
-      micSelect.innerHTML = '<option value="">میکروفونی یافت نشد</option>';
-      return;
-    }
-    micSelect.innerHTML = devices
-      .map(
-        (d) =>
-          `<option value="${d.name}" ${d.isDefault ? "selected" : ""}>${d.name}</option>`
-      )
-      .join("");
+    state.mics = (await invoke("list_mic_devices")) || [];
   } catch (_err) {
-    micSelect.innerHTML = '<option value="">خطای میکروفون</option>';
+    state.mics = [];
   }
+  renderMicMenu();
 }
 
 async function loadModels() {
   try {
-    const models = (await invoke("list_installed_asr_models")) || [];
-    if (models.length === 0) {
-      modelSelect.innerHTML = '<option value="">مدل نصب نیست</option>';
-      return;
-    }
-    modelSelect.innerHTML = models
-      .map((m) => {
-        const lang = m.code.split("-")[0];
-        const title = m.nameFa === m.nameEn ? m.nameEn : m.nameFa;
-        return `<option value="${lang}">${title}</option>`;
-      })
-      .join("");
+    state.models = (await invoke("list_installed_asr_models")) || [];
   } catch (_err) {
-    modelSelect.innerHTML = '<option value="">خطای مدل</option>';
+    state.models = [];
   }
+  renderModelMenu();
 }
+
+dragHandle.addEventListener("mousedown", async (event) => {
+  if (event.button !== 0) {
+    return;
+  }
+  try {
+    const currentWin = windowApi?.getCurrentWindow?.();
+    if (currentWin && typeof currentWin.startDragging === "function") {
+      await currentWin.startDragging();
+    }
+  } catch (_err) {}
+});
+
+micTrigger.addEventListener("click", (event) => {
+  event.stopPropagation();
+  toggleMenu(micMenu, micTrigger);
+});
+
+modelTrigger.addEventListener("click", (event) => {
+  event.stopPropagation();
+  toggleMenu(modelMenu, modelTrigger);
+});
+
+document.addEventListener("click", () => {
+  closeAllMenus();
+});
 
 btnRecord.addEventListener("click", async () => {
   try {
@@ -97,12 +195,13 @@ btnRecord.addEventListener("click", async () => {
       const snap = await invoke("pause_dictation");
       updateRecordUI(snap?.recording);
     } else {
-      const language = modelSelect.value;
-      if (!language) {
+      if (!state.selectedModel) {
         return;
       }
-      const deviceName = micSelect.value || null;
-      const snap = await invoke("start_dictation", { deviceName, language });
+      const snap = await invoke("start_dictation", {
+        deviceName: state.selectedMic || null,
+        language: state.selectedModel,
+      });
       updateRecordUI(snap?.recording);
     }
   } catch (_err) {
@@ -174,6 +273,12 @@ async function bootstrap() {
       updateLockUI(lockInfo);
     });
   }
+
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      invoke("floating_bar_ready");
+    });
+  });
 }
 
 bootstrap();

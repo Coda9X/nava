@@ -2,9 +2,11 @@ mod asr_engine;
 mod audio_decoder;
 mod commands;
 mod config;
+mod crash_handler;
 mod floating_window;
 mod mic;
 mod model_catalog;
+mod model_validator;
 mod models;
 mod stats;
 mod storage;
@@ -30,6 +32,11 @@ pub struct AppState {
     pub stats: Mutex<AppStats>,
     pub mic: Mutex<MicController>,
     pub typer: Mutex<TyperState>,
+}
+
+pub fn run_model_validator_cli(path_str: &str, kind: &str) -> Result<(), String> {
+    let path = std::path::Path::new(path_str);
+    model_validator::validate_model_in_subprocess(path, kind)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -77,6 +84,7 @@ pub fn run() {
                                     snap.device_name,
                                     lang,
                                     sound_enabled,
+                                    true,
                                 );
                             }
                         };
@@ -101,11 +109,13 @@ pub fn run() {
             commands::reset_stats,
             commands::show_floating_bar,
             commands::hide_floating_bar,
+            commands::floating_bar_ready,
             commands::apply_floating_config,
             commands::save_floating_position,
             commands::list_mic_devices,
             commands::toggle_mic_mute,
             commands::start_dictation,
+            commands::start_playground_stream,
             commands::pause_dictation,
             commands::get_dictation_state,
             commands::toggle_target_lock,
@@ -123,6 +133,7 @@ pub fn run() {
             commands::check_for_updates,
         ])
         .setup(move |app| {
+            crash_handler::install_panic_hook(app.handle().clone());
             let _ = config::ensure_app_directories();
             tray::setup_tray(app.handle())?;
             let _ = app

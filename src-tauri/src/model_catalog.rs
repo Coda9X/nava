@@ -1,4 +1,5 @@
 use crate::config;
+use crate::model_validator;
 use crate::models::{bytes_to_mb, ModelKind};
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
@@ -522,6 +523,11 @@ pub async fn download_model_file(
 
     let target_name = target_filename_for(&filename);
     let final_path = models_dir.join(&target_name);
+    let staged_path = models_dir.join(format!("{target_name}.tmp"));
+    let kind_str = match kind_from_filename(&filename) {
+        ModelKind::Vad => "vad",
+        ModelKind::Language => "asr",
+    };
 
     if filename.to_lowercase().ends_with(".gz") {
         let _ = app.emit(
@@ -535,18 +541,38 @@ pub async fn download_model_file(
             },
         );
         let src_clone = temp_download.clone();
-        let dst_clone = final_path.clone();
-        tokio::task::spawn_blocking(move || decompress_gz_file(&src_clone, &dst_clone))
-            .await
-            .map_err(|err| err.to_string())?
-            .map_err(|err| err.to_string())?;
+        let dst_clone = staged_path.clone();
+        let extract_res =
+            tokio::task::spawn_blocking(move || decompress_gz_file(&src_clone, &dst_clone))
+                .await
+                .map_err(|err| err.to_string())?;
         let _ = fs::remove_file(&temp_download);
-    } else {
-        if final_path.exists() {
-            let _ = fs::remove_file(&final_path);
+        if let Err(err) = extract_res {
+            let _ = fs::remove_file(&staged_path);
+            return Err(err.to_string());
         }
-        fs::rename(&temp_download, &final_path).map_err(|err| err.to_string())?;
+    } else if let Err(err) = fs::rename(&temp_download, &staged_path) {
+        let _ = fs::remove_file(&temp_download);
+        return Err(err.to_string());
     }
+
+    let validate_path = staged_path.clone();
+    let app_clone = app.clone();
+    let validate_res = tokio::task::spawn_blocking(move || {
+        model_validator::validate_model_isolated(&validate_path, kind_str, Some(&app_clone))
+    })
+    .await
+    .map_err(|err| err.to_string())?;
+
+    if let Err(err) = validate_res {
+        let _ = fs::remove_file(&staged_path);
+        return Err(err);
+    }
+
+    atomic_replace_file(&staged_path, &final_path).map_err(|err| {
+        let _ = fs::remove_file(&staged_path);
+        err.to_string()
+    })?;
 
     let _ = app.emit(
         DOWNLOAD_PROGRESS_EVENT,
@@ -560,6 +586,14 @@ pub async fn download_model_file(
     );
 
     Ok(target_name)
+}
+
+pub fn atomic_replace_file(staged: &Path, target: &Path) -> io::Result<()> {
+    if target.exists() {
+        fs::remove_file(target)?;
+    }
+    fs::rename(staged, target)?;
+    Ok(())
 }
 
 pub fn normalize_manual_target_filename(slug: &str, original_filename: &str) -> Result<String, String> {
@@ -588,12 +622,18 @@ pub fn save_manual_model(
     slug: &str,
     original_filename: &str,
     bytes: &[u8],
+    app_handle: Option<&AppHandle>,
 ) -> Result<String, String> {
     let models_dir = config::models_dir();
     fs::create_dir_all(&models_dir).map_err(|err| err.to_string())?;
     let target_name = normalize_manual_target_filename(slug, original_filename)?;
     let final_path = models_dir.join(&target_name);
     let temp_path = models_dir.join(format!("{target_name}.tmp"));
+    let kind_str = if target_name.to_lowercase().ends_with(".onnx") {
+        "vad"
+    } else {
+        "asr"
+    };
 
     let payload = if original_filename.to_lowercase().ends_with(".gz") {
         decompress_gz_bytes(bytes).map_err(|err| format!("Failed to decompress .gz file: {err}"))?
@@ -602,10 +642,14 @@ pub fn save_manual_model(
     };
 
     fs::write(&temp_path, payload).map_err(|err| err.to_string())?;
-    if final_path.exists() {
-        fs::remove_file(&final_path).map_err(|err| err.to_string())?;
+    if let Err(err) = model_validator::validate_model_isolated(&temp_path, kind_str, app_handle) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
     }
-    fs::rename(&temp_path, &final_path).map_err(|err| err.to_string())?;
+    atomic_replace_file(&temp_path, &final_path).map_err(|err| {
+        let _ = fs::remove_file(&temp_path);
+        err.to_string()
+    })?;
     Ok(target_name)
 }
 
@@ -654,5 +698,23 @@ mod tests {
         let compressed = encoder.finish().unwrap();
         let decoded = decompress_gz_bytes(&compressed).unwrap();
         assert_eq!(decoded, b"tinyasr-model-bytes");
+    }
+
+    #[test]
+    fn atomic_replace_overwrites_safely() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!("nava_atomic_test_{stamp}"));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let target = temp_dir.join("model.tzf");
+        let staged = temp_dir.join("model.tzf.tmp");
+        fs::write(&target, b"old-valid").unwrap();
+        fs::write(&staged, b"new-valid").unwrap();
+        atomic_replace_file(&staged, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new-valid");
+        assert!(!staged.exists());
+        let _ = fs::remove_dir_all(temp_dir);
     }
 }

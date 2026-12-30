@@ -5,15 +5,17 @@
 }
 
 html,
-body {
+body,
+#app {
   width: 100%;
   height: 100%;
+  margin: 0;
   overflow: hidden;
-  background: transparent;
+  background: transparent !important;
   font-family: "Dastkhat", "Vazirmatn", system-ui, sans-serif;
 }
 
-body {
+#app {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -21,15 +23,16 @@ body {
 }
 
 .floating-bar {
-  width: 100%;
-  height: 100%;
+  width: fit-content;
+  max-width: 100%;
+  height: calc(100% - 2px);
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 10px;
+  gap: 5px;
+  padding: 0 8px;
   background: var(--bg-sidebar);
   border: 1px solid var(--border-strong);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
   color: var(--text-primary);
   user-select: none;
 }
@@ -47,27 +50,19 @@ body {
 }
 
 .floating-bar.size-compact {
-  gap: 5px;
-  padding: 0 8px;
+  gap: 3px;
+  padding: 0 6px;
 }
 
 .floating-bar.size-large {
-  gap: 10px;
-  padding: 0 14px;
-}
-
-.bar-group {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: 1;
-  min-width: 0;
+  gap: 8px;
+  padding: 0 12px;
 }
 
 .bar-btn {
   position: relative;
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
@@ -109,6 +104,7 @@ body {
 
 .drag-handle {
   cursor: grab;
+  width: 24px;
 }
 
 .drag-handle:active {
@@ -126,29 +122,96 @@ body {
   transition: transform 0.08s linear, opacity 0.08s linear;
 }
 
-.bar-select {
-  height: 30px;
-  min-width: 90px;
-  max-width: 150px;
-  flex: 1;
+.popover-wrapper {
+  position: relative;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.popover-trigger {
+  height: 28px;
+  max-width: 132px;
+  min-width: 72px;
   background: var(--bg-app);
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 11.5px;
-  padding: 0 10px;
-  outline: none;
+  font-size: 11px;
+  padding: 0 9px;
   cursor: pointer;
+  display: flex;
+  align-items: center;
+  transition: border-color 0.15s;
 }
 
-.model-select {
-  max-width: 120px;
+.popover-trigger:hover {
+  border-color: var(--border-strong);
+}
+
+.model-trigger {
+  max-width: 96px;
+  min-width: 60px;
+}
+
+.popover-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+  width: 100%;
+  text-align: right;
+}
+
+.popover-menu {
+  position: fixed;
+  bottom: calc(100% + 6px);
+  min-width: 170px;
+  max-width: 260px;
+  max-height: 180px;
+  overflow-y: auto;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 999;
+}
+
+.popover-menu.open {
+  display: flex;
+}
+
+.popover-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  text-align: right;
+  cursor: pointer;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.popover-item:hover {
+  background: var(--bg-subtle);
+}
+
+.popover-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .icon {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   stroke: currentColor;
   fill: none;
   stroke-width: 1.75;

@@ -649,3 +649,82 @@
     grid-template-columns: 1fr;
   }
 }
+
+.hidden {
+  display: none !important;
+}
+
+.row-item.verified {
+  border-color: rgba(52, 211, 153, 0.3);
+  background: linear-gradient(90deg, rgba(52, 211, 153, 0.08), var(--bg-app));
+}
+
+.row-spinner {
+  width: 11px;
+  height: 11px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  display: inline-block;
+  animation: nava-spin 0.7s linear infinite;
+}
+
+@keyframes nava-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.crash-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.62);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 9999;
+}
+
+.crash-modal {
+  width: 100%;
+  max-width: 440px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 22px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.crash-modal-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--danger);
+}
+
+.crash-modal-body {
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.7;
+}
+
+.crash-log-name,
+.crash-contact {
+  display: inline-block;
+  direction: ltr;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+
+.crash-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}

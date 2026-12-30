@@ -128,6 +128,11 @@ pub fn show_floating_bar(app: AppHandle, state: State<'_, AppState>) -> Result<(
 }
 
 #[tauri::command]
+pub fn floating_bar_ready(app: AppHandle) -> Result<(), String> {
+    floating_window::reveal_floating_window(&app).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 pub fn hide_floating_bar(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let _ = floating_window::destroy_floating_window(&app);
     let mut guard = state.config.lock().map_err(|err| err.to_string())?;
@@ -193,7 +198,38 @@ pub fn start_dictation(
         .floating_bar
         .sound_enabled;
     let mut mic_guard = state.mic.lock().map_err(|err| err.to_string())?;
-    mic::start_dictation_loop(app, &mut mic_guard, device_name, language, sound_enabled)
+    mic::start_dictation_loop(
+        app,
+        &mut mic_guard,
+        device_name,
+        language,
+        sound_enabled,
+        true,
+    )
+}
+
+#[tauri::command]
+pub fn start_playground_stream(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_name: Option<String>,
+    language: String,
+) -> Result<DictationStateSnapshot, String> {
+    let sound_enabled = state
+        .config
+        .lock()
+        .map_err(|err| err.to_string())?
+        .floating_bar
+        .sound_enabled;
+    let mut mic_guard = state.mic.lock().map_err(|err| err.to_string())?;
+    mic::start_dictation_loop(
+        app,
+        &mut mic_guard,
+        device_name,
+        language,
+        sound_enabled,
+        false,
+    )
 }
 
 #[tauri::command]
@@ -274,6 +310,7 @@ pub async fn download_model(
 
 #[tauri::command]
 pub async fn import_manual_model(
+    app: AppHandle,
     state: State<'_, AppState>,
     slug: String,
     label: String,
@@ -287,8 +324,9 @@ pub async fn import_manual_model(
         label.trim().to_string()
     };
 
+    let app_clone = app.clone();
     let target_name = tokio::task::spawn_blocking(move || {
-        model_catalog::save_manual_model(&clean_slug, &original_filename, &bytes)
+        model_catalog::save_manual_model(&clean_slug, &original_filename, &bytes, Some(&app_clone))
     })
     .await
     .map_err(|err| err.to_string())??;

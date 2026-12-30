@@ -13,9 +13,9 @@ pub struct MonitorRect {
 
 pub fn preset_dimensions(size: &str) -> (f64, f64) {
     match size {
-        "compact" => (520.0, 50.0),
-        "large" => (720.0, 66.0),
-        _ => (620.0, 58.0),
+        "compact" => (430.0, 46.0),
+        "large" => (550.0, 56.0),
+        _ => (490.0, 50.0),
     }
 }
 
@@ -106,15 +106,25 @@ pub fn create_floating_window(app: &AppHandle, cfg: &FloatingBarConfig) -> tauri
     .title("Nava Bar")
     .decorations(false)
     .transparent(true)
+    .shadow(false)
     .always_on_top(true)
     .skip_taskbar(true)
     .resizable(false)
     .focused(false)
+    .visible(false)
     .inner_size(width, height)
     .position(x as f64, y as f64)
     .build()?;
 
     apply_no_activate_style(&window);
+    Ok(())
+}
+
+pub fn reveal_floating_window(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(FLOATING_WINDOW_LABEL) {
+        apply_no_activate_style(&window);
+        window.show()?;
+    }
     Ok(())
 }
 
