@@ -60,7 +60,7 @@ pub fn apply_hardening(window: &tauri::WebviewWindow, disabled: bool) {
                 let controller = webview.controller();
                 if let Ok(core) = controller.CoreWebView2() {
                     if let Ok(settings) = core.Settings() {
-                        let allow = !block;
+                        // let allow = !block;
                         let _ = settings.SetAreDevToolsEnabled(false);
                         let _ = settings.SetAreDefaultContextMenusEnabled(false);
                         if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
