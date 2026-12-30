@@ -733,6 +733,8 @@ pub fn save_config(
     *guard = saved.clone();
     drop(guard);
 
+    crate::reregister_shortcuts(&app, &saved.floating_bar);
+
     if let Some(main_win) = app.get_webview_window(crate::window_manager::MAIN_WINDOW_LABEL) {
         crate::apply_hardening(&main_win);
     }

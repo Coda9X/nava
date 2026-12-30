@@ -99,6 +99,9 @@ const appState = {
       radiusPx: 24,
       soundEnabled: true,
       hotkey: "CommandOrControl+Shift+Space",
+      toggleMicHotkey: "",
+      switchLanguageHotkey: "",
+      toggleMuteHotkey: "",
       x: null,
       y: null,
     },
@@ -889,6 +892,13 @@ async function bootstrap() {
     showCrashModal(event.payload);
   });
 
+  await listenEvent("shortcut-error", (event) => {
+    const message = typeof event.payload === "string" ? event.payload : "";
+    if (message) {
+      showToast(message);
+    }
+  });
+
   await listenEvent("floating-audio-level", (event) => {
     if (appState.streamRecording) {
       updatePlaygroundMicLevel(event.payload);
@@ -989,6 +999,56 @@ async function bootstrap() {
     }
     updatePlaygroundLivePartial("", appState.streamRecording);
   });
+
+  // Global native drag-and-drop audio anywhere on the Nava window.
+  const SUPPORTED_AUDIO_EXTS = new Set(["wav", "mp3", "ogg", "opus", "m4a", "aac", "flac"]);
+  const dropOverlay = document.getElementById("globalDropOverlay");
+  const currentWinForDrop = window.__TAURI__?.window?.getCurrentWindow?.();
+  if (currentWinForDrop && typeof currentWinForDrop.onDragDropEvent === "function") {
+    try {
+      await currentWinForDrop.onDragDropEvent(async (event) => {
+        const type = event?.payload?.type;
+        if (type === "enter" || type === "over") {
+          if (dropOverlay) {
+            dropOverlay.classList.remove("hidden");
+          }
+        } else if (type === "leave") {
+          if (dropOverlay) {
+            dropOverlay.classList.add("hidden");
+          }
+        } else if (type === "drop") {
+          if (dropOverlay) {
+            dropOverlay.classList.add("hidden");
+          }
+          const paths = event?.payload?.paths || [];
+          const audioPath = paths.find((p) => {
+            const ext = String(p).split(".").pop()?.toLowerCase() || "";
+            return SUPPORTED_AUDIO_EXTS.has(ext);
+          });
+          if (!audioPath) {
+            showToast("فرمت فایل پشتیبانی نمی‌شود.");
+            return;
+          }
+          appState.selectedAudioPath = audioPath;
+          switchView("playground");
+          const hasModels = appState.installedAsrModels.length > 0;
+          updatePlaygroundSelectedFile(audioPath, hasModels);
+          const lang =
+            appState.config.selectedLanguage ||
+            (hasModels ? appState.installedAsrModels[0].code.split("-")[0] : "");
+          if (lang && hasModels) {
+            const bypassCheckbox = document.getElementById("playgroundBypassCheckbox");
+            await handleTranscribeAudio({
+              language: lang,
+              bypassConversion: Boolean(bypassCheckbox && bypassCheckbox.checked),
+            });
+          } else {
+            showToast("ابتدا یک مدل زبان نصب کنید.");
+          }
+        }
+      });
+    } catch (_err) {}
+  }
 
   await refreshModelsAndStorage(false);
   await refreshLocalStats();

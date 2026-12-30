@@ -38,6 +38,12 @@ pub struct FloatingBarConfig {
     #[serde(default = "default_hotkey")]
     pub hotkey: String,
     #[serde(default)]
+    pub toggle_mic_hotkey: String,
+    #[serde(default)]
+    pub switch_language_hotkey: String,
+    #[serde(default)]
+    pub toggle_mute_hotkey: String,
+    #[serde(default)]
     pub x: Option<i32>,
     #[serde(default)]
     pub y: Option<i32>,
@@ -78,6 +84,9 @@ impl Default for FloatingBarConfig {
             radius_px: default_radius_px(),
             sound_enabled: true,
             hotkey: default_hotkey(),
+            toggle_mic_hotkey: String::new(),
+            switch_language_hotkey: String::new(),
+            toggle_mute_hotkey: String::new(),
             x: None,
             y: None,
         }
@@ -355,6 +364,9 @@ mod tests {
                 radius_px: 16,
                 sound_enabled: false,
                 hotkey: "CommandOrControl+Shift+Space".to_string(),
+                toggle_mic_hotkey: String::new(),
+                switch_language_hotkey: String::new(),
+                toggle_mute_hotkey: String::new(),
                 x: Some(120),
                 y: Some(240),
             },

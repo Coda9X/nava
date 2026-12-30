@@ -1,5 +1,5 @@
 use crate::config::FloatingBarConfig;
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 pub const FLOATING_WINDOW_LABEL: &str = "floating";
 pub const FLOATING_CONFIG_UPDATED_EVENT: &str = "floating-config-updated";
@@ -14,7 +14,7 @@ pub struct MonitorRect {
 
 pub fn scaled_dimensions(scale_percent: u32) -> (f64, f64) {
     let scale = (scale_percent.clamp(70, 150) as f64) / 100.0;
-    let width = (380.0 * scale).round().clamp(266.0, 570.0);
+    let width = (344.0 * scale).round().clamp(241.0, 516.0);
     let height = (50.0 * scale).round().clamp(35.0, 75.0);
     (width, height)
 }
@@ -179,6 +179,25 @@ pub fn create_floating_window(app: &AppHandle, cfg: &FloatingBarConfig) -> tauri
     .position(x as f64, y as f64)
     .build()?;
 
+    let app_handle = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::Moved(pos) = event {
+            // Do not overwrite saved position while the menu is temporarily expanded.
+            let is_expanded = PRE_EXPAND_BOUNDS.lock().ok().map(|g| g.is_some()).unwrap_or(false);
+            if is_expanded {
+                return;
+            }
+            let state = app_handle.state::<crate::AppState>();
+            if let Ok(mut guard) = state.config.lock() {
+                if guard.floating_bar.x != Some(pos.x) || guard.floating_bar.y != Some(pos.y) {
+                    guard.floating_bar.x = Some(pos.x);
+                    guard.floating_bar.y = Some(pos.y);
+                    let _ = crate::config::save_config(&guard);
+                }
+            };
+        }
+    });
+
     crate::apply_hardening(&window);
     apply_no_activate_style(&window);
     Ok(())
@@ -328,7 +347,7 @@ use std::sync::Mutex;
 #[cfg(target_os = "windows")]
 fn set_window_bounds_atomic(window: &tauri::WebviewWindow, x: i32, y: i32, width: i32, height: i32) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER,
     };
     if let Ok(hwnd) = window.hwnd() {
         unsafe {
@@ -339,7 +358,7 @@ fn set_window_bounds_atomic(window: &tauri::WebviewWindow, x: i32, y: i32, width
                 y,
                 width,
                 height,
-                SWP_NOACTIVATE | SWP_NOZORDER,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS,
             );
         }
     }
@@ -455,12 +474,12 @@ mod tests {
     #[test]
     fn scales_dimensions_within_bounds() {
         let (w_min, h_min) = scaled_dimensions(10);
-        assert_eq!((w_min, h_min), (266.0, 35.0));
+        assert_eq!((w_min, h_min), (241.0, 35.0));
 
         let (w_mid, h_mid) = scaled_dimensions(100);
-        assert_eq!((w_mid, h_mid), (380.0, 50.0));
+        assert_eq!((w_mid, h_mid), (344.0, 50.0));
 
         let (w_max, h_max) = scaled_dimensions(300);
-        assert_eq!((w_max, h_max), (570.0, 75.0));
+        assert_eq!((w_max, h_max), (516.0, 75.0));
     }
 }

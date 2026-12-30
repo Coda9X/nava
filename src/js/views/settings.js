@@ -90,14 +90,9 @@ export function updateSettingsRecordingsUsage(recordingsMb, recordingCount) {
 }
 
 export function updateFloatingSettingsUI(fb) {
-  const enabledBtn = document.getElementById("fbToggleEnabled");
   const soundBtn = document.getElementById("fbToggleSound");
   const scaleInput = document.getElementById("fbScaleInput");
   const radiusInput = document.getElementById("fbRadiusInput");
-  if (enabledBtn) {
-    enabledBtn.classList.toggle("active", Boolean(fb.enabled));
-    enabledBtn.textContent = fb.enabled ? "فعال" : "غیرفعال";
-  }
   if (soundBtn) {
     soundBtn.classList.toggle("active", Boolean(fb.soundEnabled));
     soundBtn.textContent = fb.soundEnabled ? "روشن" : "خاموش";

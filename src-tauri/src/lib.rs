@@ -80,6 +80,157 @@ pub fn run_model_validator_cli(path_str: &str, kind: &str) -> Result<(), String>
     model_validator::validate_model_in_subprocess(path, kind)
 }
 
+pub fn reregister_shortcuts(app: &tauri::AppHandle, fb: &config::FloatingBarConfig) {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    for s in [
+        fb.hotkey.as_str(),
+        fb.toggle_mic_hotkey.as_str(),
+        fb.switch_language_hotkey.as_str(),
+        fb.toggle_mute_hotkey.as_str(),
+    ] {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Err(err) = gs.register(trimmed) {
+            #[cfg(debug_assertions)]
+            eprintln!("[nava-shortcut] failed to register '{trimmed}': {err}");
+            let _ = tauri::Emitter::emit(
+                app,
+                "shortcut-error",
+                format!("ثبت میانبر «{}» ناموفق بود: {err}", trimmed.replace("CommandOrControl", "Ctrl")),
+            );
+        }
+    }
+}
+
+fn handle_global_shortcut(app: &tauri::AppHandle, shortcut_str: &str) {
+    use tauri_plugin_global_shortcut::Shortcut;
+    let state = app.state::<AppState>();
+    let (fb_cfg, selected_lang) = match state.config.lock() {
+        Ok(c) => (c.floating_bar.clone(), c.selected_language.clone()),
+        Err(_) => return,
+    };
+
+    let matches_hotkey = |configured: &str| -> bool {
+        let trimmed = configured.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if let (Ok(a), Ok(b)) = (trimmed.parse::<Shortcut>(), shortcut_str.parse::<Shortcut>()) {
+            a.id() == b.id()
+        } else {
+            trimmed.eq_ignore_ascii_case(shortcut_str)
+        }
+    };
+
+    // 1. Ctrl+Shift+Space (or configured visibility hotkey): strictly Show / Hide Nava Bar.
+    if matches_hotkey(&fb_cfg.hotkey) {
+        let exists = app
+            .get_webview_window(floating_window::FLOATING_WINDOW_LABEL)
+            .is_some();
+        let app_clone = app.clone();
+        if exists {
+            if let Ok(mut guard) = state.config.lock() {
+                guard.floating_bar.enabled = false;
+                let _ = config::save_config(&guard);
+            }
+            let _ = app.run_on_main_thread(move || {
+                let _ = floating_window::destroy_floating_window(&app_clone);
+            });
+        } else {
+            let mut next_fb = fb_cfg.clone();
+            next_fb.enabled = true;
+            if let Ok(mut guard) = state.config.lock() {
+                guard.floating_bar.enabled = true;
+                let _ = config::save_config(&guard);
+            }
+            let _ = app.run_on_main_thread(move || {
+                let _ = floating_window::create_floating_window(&app_clone, &next_fb);
+            });
+        }
+        return;
+    }
+
+    // 2. Toggle Microphone shortcut (empty by default).
+    if matches_hotkey(&fb_cfg.toggle_mic_hotkey) {
+        if let Ok(mut mic_guard) = state.mic.lock() {
+            if mic_guard.is_recording() {
+                mic_guard.stop();
+                typer::play_cue(CueKind::Pause, fb_cfg.sound_enabled);
+            } else {
+                let snap = mic_guard.snapshot();
+                let lang = if !selected_lang.trim().is_empty() {
+                    selected_lang
+                } else if !snap.language.trim().is_empty() {
+                    snap.language
+                } else {
+                    "fa".to_string()
+                };
+                let _ = mic::start_dictation_loop(
+                    app.clone(),
+                    &mut mic_guard,
+                    snap.device_name,
+                    lang,
+                    fb_cfg.sound_enabled,
+                    true,
+                );
+            }
+        }
+        return;
+    }
+
+    // 3. Switch Language shortcut: cycles installed ASR models in order.
+    if matches_hotkey(&fb_cfg.switch_language_hotkey) {
+        let langs: Vec<String> = state
+            .cached_models
+            .lock()
+            .ok()
+            .map(|list| {
+                list.iter()
+                    .filter(|m| {
+                        m.installed
+                            && m.kind == models::ModelKind::Language
+                            && m.status == models::ModelStatus::Ok
+                    })
+                    .map(|m| m.code.split('-').next().unwrap_or("").to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if langs.is_empty() {
+            return;
+        }
+        let next_lang = match langs.iter().position(|l| l == &selected_lang) {
+            Some(idx) => langs[(idx + 1) % langs.len()].clone(),
+            None => langs[0].clone(),
+        };
+        if let Ok(mut guard) = state.config.lock() {
+            guard.selected_language = next_lang;
+            if let Ok(saved) = config::save_config(&guard) {
+                *guard = saved.clone();
+                let _ = tauri::Emitter::emit_to(
+                    app,
+                    floating_window::FLOATING_WINDOW_LABEL,
+                    floating_window::FLOATING_CONFIG_UPDATED_EVENT,
+                    &saved,
+                );
+            }
+        }
+        return;
+    }
+
+    // 4. Mute / Unmute shortcut.
+    if matches_hotkey(&fb_cfg.toggle_mute_hotkey) {
+        if let Ok(mic_guard) = state.mic.lock() {
+            let _muted = mic_guard.toggle_mute();
+            let snap = mic_guard.snapshot();
+            let _ = tauri::Emitter::emit(app, mic::DICTATION_STATE_EVENT, &snap);
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let initial_config = config::load_config();
@@ -92,43 +243,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        let state = app.state::<AppState>();
-                        let (sound_enabled, fallback_lang) = state
-                            .config
-                            .lock()
-                            .ok()
-                            .map(|c| {
-                                let lang = c
-                                    .custom_models
-                                    .first()
-                                    .map(|m| m.slug.clone())
-                                    .unwrap_or_else(|| "fa".to_string());
-                                (c.floating_bar.sound_enabled, lang)
-                            })
-                            .unwrap_or((true, "fa".to_string()));
-                        if let Ok(mut mic_guard) = state.mic.lock() {
-                            if mic_guard.is_recording() {
-                                mic_guard.stop();
-                                typer::play_cue(CueKind::Pause, sound_enabled);
-                            } else {
-                                let snap = mic_guard.snapshot();
-                                let lang = if snap.language.trim().is_empty() {
-                                    fallback_lang
-                                } else {
-                                    snap.language
-                                };
-                                let _ = mic::start_dictation_loop(
-                                    app.clone(),
-                                    &mut mic_guard,
-                                    snap.device_name,
-                                    lang,
-                                    sound_enabled,
-                                    true,
-                                );
-                            }
-                        };
+                        handle_global_shortcut(app, &shortcut.to_string());
                     }
                 })
                 .build(),
@@ -195,9 +312,7 @@ pub fn run() {
             crash_handler::install_panic_hook(app.handle().clone());
             let _ = config::ensure_app_directories();
             tray::setup_tray(app.handle())?;
-            let _ = app
-                .global_shortcut()
-                .register(initial_floating.hotkey.as_str());
+            reregister_shortcuts(app.handle(), &initial_floating);
             if !launch_minimized {
                 window_manager::create_main_window(app.handle())?;
             }

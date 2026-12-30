@@ -20,7 +20,6 @@ const barAlert = document.getElementById("barAlert");
 const dragHandle = document.getElementById("dragHandle");
 const btnRecord = document.getElementById("btnRecord");
 const pulseRing = document.getElementById("pulseRing");
-const btnMute = document.getElementById("btnMute");
 const btnLock = document.getElementById("btnLock");
 const btnCloseBar = document.getElementById("btnCloseBar");
 const micTrigger = document.getElementById("micTrigger");
@@ -35,6 +34,7 @@ const MENU_EXTRA_HEIGHT = 200;
 
 const state = {
   recording: false,
+  recordBusy: false,
   muted: false,
   locked: false,
   mode: "free",
@@ -358,11 +358,15 @@ function updateRecordUI(recording) {
 
 function updateMuteUI(muted) {
   state.muted = Boolean(muted);
-  btnMute.classList.toggle("muted", state.muted);
-  btnMute.setAttribute(
-    "data-tooltip",
-    state.muted ? "وصل صدا" : "قطع صدا"
-  );
+  btnRecord.classList.toggle("muted", state.muted);
+  if (state.muted) {
+    btnRecord.setAttribute("data-tooltip", "بی‌صدا (میوت)");
+  } else {
+    btnRecord.setAttribute(
+      "data-tooltip",
+      state.recording ? "توقف دیکته" : "شروع دیکته"
+    );
+  }
 }
 
 function updateLockUI(info) {
@@ -645,9 +649,13 @@ document.addEventListener("click", (event) => {
 });
 
 btnRecord.addEventListener("click", async () => {
-  await closeAllMenus();
-  clearBarAlert();
+  if (state.recordBusy) {
+    return;
+  }
+  state.recordBusy = true;
   try {
+    await closeAllMenus();
+    clearBarAlert();
     if (state.recording) {
       const snap = await invoke("pause_dictation");
       updateRecordUI(snap?.recording);
@@ -668,15 +676,8 @@ btnRecord.addEventListener("click", async () => {
   } catch (err) {
     updateRecordUI(false);
     showBarAlert(typeof err === "string" ? err : "خطا در شروع دیکته.");
-  }
-});
-
-btnMute.addEventListener("click", async () => {
-  try {
-    const muted = await invoke("toggle_mic_mute");
-    updateMuteUI(muted);
-  } catch (err) {
-    showBarAlert(typeof err === "string" ? err : "خطا در تغییر وضعیت صدا.");
+  } finally {
+    state.recordBusy = false;
   }
 });
 

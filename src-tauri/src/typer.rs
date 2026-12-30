@@ -64,6 +64,7 @@ impl TyperState {
 pub enum InsertOutcome {
     Inserted { target_title: String },
     LockedWindowClosed,
+    NoTargetWindow,
 }
 
 #[cfg(target_os = "windows")]
@@ -246,6 +247,8 @@ pub fn insert_unicode_text(
             target_title: String::new(),
         });
     }
+    #[cfg(debug_assertions)]
+    let started = std::time::Instant::now();
 
     let previous_fg = foreground_window_info();
     #[cfg(debug_assertions)]
@@ -255,6 +258,12 @@ pub fn insert_unicode_text(
         previous_fg,
         locked
     );
+
+    if locked.is_none() && previous_fg.is_none() {
+        #[cfg(debug_assertions)]
+        eprintln!("[nava-typer] skipped SendInput: fg=None and locked=None");
+        return Ok(InsertOutcome::NoTargetWindow);
+    }
 
     let mut target_title = previous_fg
         .as_ref()
@@ -279,6 +288,11 @@ pub fn insert_unicode_text(
     }
 
     let result = send_unicode_win32(&format!("{clean} "));
+    #[cfg(debug_assertions)]
+    eprintln!(
+        "[nava-perf] typer finished in {}ms (switched_focus={switched_focus})",
+        started.elapsed().as_millis()
+    );
 
     if switched_focus {
         if let Some((prev_hwnd, _)) = previous_fg {

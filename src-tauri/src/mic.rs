@@ -294,6 +294,12 @@ fn handle_session_events(
                                     "پنجره قفل‌شده بسته شده است؛ قفل لغو شد.",
                                 );
                             }
+                            Ok(InsertOutcome::NoTargetWindow) => {
+                                let _ = app.emit(
+                                    DICTATION_ALERT_EVENT,
+                                    "پنجره فعالی برای تایپ یافت نشد.",
+                                );
+                            }
                             Err(err) => {
                                 let _ = app.emit(DICTATION_ALERT_EVENT, err);
                             }
@@ -342,6 +348,8 @@ pub fn start_dictation_loop(
     type_output: bool,
 ) -> Result<DictationStateSnapshot, String> {
     if controller.is_recording() {
+        #[cfg(debug_assertions)]
+        eprintln!("[nava-dictation] duplicate start ignored (already recording)");
         return Ok(controller.snapshot());
     }
 
@@ -430,6 +438,8 @@ pub fn start_dictation_loop(
     let _ = app.emit(DICTATION_STATE_EVENT, &snapshot);
 
     thread::spawn(move || {
+        #[cfg(debug_assertions)]
+        let load_started = Instant::now();
         let models = {
             let state = app.state::<AppState>();
             let load_res = state
@@ -457,6 +467,12 @@ pub fn start_dictation_loop(
                 }
             }
         };
+
+        #[cfg(debug_assertions)]
+        eprintln!(
+            "[nava-perf] models loaded in {}ms (type_output={type_output})",
+            load_started.elapsed().as_millis()
+        );
 
         let mut resampler = match StreamingResampler::new(sample_rate) {
             Ok(r) => r,
@@ -607,6 +623,12 @@ pub fn start_dictation_loop(
                                 "پنجره قفل‌شده بسته شده است؛ قفل لغو شد.",
                             );
                         }
+                        Ok(InsertOutcome::NoTargetWindow) => {
+                            let _ = app_for_typer.emit(
+                                DICTATION_ALERT_EVENT,
+                                "پنجره فعالی برای تایپ یافت نشد.",
+                            );
+                        }
                         Err(err) => {
                             let _ = app_for_typer.emit(DICTATION_ALERT_EVENT, err);
                         }
@@ -619,6 +641,8 @@ pub fn start_dictation_loop(
         };
 
         let started_at = Instant::now();
+        #[cfg(debug_assertions)]
+        let mut last_commit_at = started_at;
         let mut last_level_emit = Instant::now();
         let mut samples_16k_buf: Vec<f32> = Vec::with_capacity(4096);
         let mut total_words = 0u64;
@@ -716,7 +740,29 @@ pub fn start_dictation_loop(
                             if let Some(srec) = session_recorder.as_mut() {
                                 srec.push_f32(&samples_16k_buf[..push_frame_samples]);
                             }
+                            #[cfg(debug_assertions)]
+                            let push_started = Instant::now();
                             let events = session.push(&samples_16k_buf[..push_frame_samples]);
+                            #[cfg(debug_assertions)]
+                            {
+                                let push_ms = push_started.elapsed().as_millis();
+                                if push_ms >= 25 {
+                                    eprintln!("[nava-perf] session.push took {push_ms}ms");
+                                }
+                                if type_output
+                                    && events
+                                        .iter()
+                                        .any(|ev| matches!(ev, tinyasr::Event::Commit(_)))
+                                {
+                                    let now = Instant::now();
+                                    eprintln!(
+                                        "[nava-perf] VAD->commit elapsed={}ms (push={push_ms}ms, total={}ms)",
+                                        now.duration_since(last_commit_at).as_millis(),
+                                        now.duration_since(started_at).as_millis()
+                                    );
+                                    last_commit_at = now;
+                                }
+                            }
                             samples_16k_buf.drain(..push_frame_samples);
                             handle_session_events(
                                 &app,

@@ -338,14 +338,19 @@ export function renderPlaygroundView(container, callbacks) {
         <div id="playgroundMicSelectMount"></div>
       </div>
 
-      <div class="playground-submit" style="grid-column: 1 / -1; justify-content: flex-start; gap: 10px; flex-wrap: wrap;">
-        <button class="btn btn-primary" id="btnStreamToggle" type="button">
+      <div class="playground-submit playground-action-bar">
+        <button
+          class="pg-mic-icon-btn"
+          id="btnStreamToggle"
+          type="button"
+          data-tooltip="شروع استریم"
+          aria-label="شروع یا توقف استریم"
+        >
           ${renderIcon("playground")}
-          <span id="btnStreamLabel">شروع استریم</span>
         </button>
-        <button class="btn" id="btnPickAudio" type="button">
+        <button class="btn" id="btnPickAudio" type="button" data-tooltip="انتخاب فایل صوتی">
           ${renderIcon("file")}
-          <span>آپلود / انتخاب فایل صوتی</span>
+          <span>انتخاب فایل</span>
         </button>
         <span class="file-pill hidden" id="playgroundSelectedFile">فایلی انتخاب نشده است</span>
         <label class="checkbox-label" for="playgroundBypassCheckbox" style="margin-inline-start:auto">
@@ -677,12 +682,16 @@ export function updatePlaygroundMics(devices) {
 }
 
 export function updatePlaygroundStreamState(recording) {
-  const label = document.getElementById("btnStreamLabel");
+  const btn = document.getElementById("btnStreamToggle");
   const stateLabel = document.getElementById("playgroundStreamStateLabel");
   const levelBar = document.getElementById("playgroundLevelBar");
   const transcriptBox = document.getElementById("playgroundLiveTranscript");
-  if (label) {
-    label.textContent = recording ? "توقف استریم" : "شروع استریم";
+  if (btn) {
+    btn.classList.toggle("is-recording", Boolean(recording));
+    btn.setAttribute(
+      "data-tooltip",
+      recording ? "توقف استریم (در حال ضبط)" : "شروع استریم"
+    );
   }
   if (stateLabel) {
     stateLabel.textContent = recording ? "در حال شنیدن..." : "آماده";
