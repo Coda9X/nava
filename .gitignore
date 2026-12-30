@@ -11,6 +11,7 @@ config.json
 .env
 .env.*
 *.key
+nava.key
 *.pem
 .DS_Store
 Thumbs.db

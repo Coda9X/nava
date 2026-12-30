@@ -26,6 +26,7 @@ pub struct TranscriptionResult {
 
 struct CachedModel {
     asr_path: PathBuf,
+    threads: usize,
     models: Arc<tinyasr::Models>,
 }
 
@@ -188,15 +189,21 @@ impl AsrEngine {
         self.cached = None;
     }
 
-    pub fn load_models_arc(
+    pub fn load_models_arc_with_threads(
         &mut self,
         asr_path: &Path,
         vad_path: &Path,
+        requested_threads: usize,
     ) -> Result<Arc<tinyasr::Models>, String> {
+        let max_threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .max(1);
+        let threads = requested_threads.clamp(1, max_threads);
         let needs_reload = self
             .cached
             .as_ref()
-            .map(|c| c.asr_path != asr_path)
+            .map(|c| c.asr_path != asr_path || c.threads != threads)
             .unwrap_or(true);
 
         if needs_reload {
@@ -212,15 +219,24 @@ impl AsrEngine {
             .map_err(|err| format!("خطا در بارگذاری موتور TinyASR: {err:?}"))?;
             drop(asr_bytes);
             drop(vad_bytes);
-            models.set_threads(recommended_threads());
+            models.set_threads(threads);
 
             self.cached = Some(CachedModel {
                 asr_path: asr_path.to_path_buf(),
+                threads,
                 models: Arc::new(models),
             });
         }
 
         Ok(Arc::clone(&self.cached.as_ref().unwrap().models))
+    }
+
+    pub fn load_models_arc(
+        &mut self,
+        asr_path: &Path,
+        vad_path: &Path,
+    ) -> Result<Arc<tinyasr::Models>, String> {
+        self.load_models_arc_with_threads(asr_path, vad_path, recommended_threads())
     }
 
     pub fn transcribe_samples(

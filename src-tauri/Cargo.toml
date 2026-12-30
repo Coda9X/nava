@@ -8,6 +8,10 @@ edition = "2021"
 name = "nava_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+default = []
+hardened = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -32,6 +36,10 @@ tinyasr = "0.1.0"
 symphonia = { version = "0.5", features = ["mp3", "ogg", "vorbis", "isomp4", "aac", "wav", "pcm"] }
 opus-pure = "0.2.7"
 rubato = "0.16"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [profile.dev]
 debug = "line-tables-only"

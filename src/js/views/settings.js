@@ -4,12 +4,21 @@ export function renderSettingsView(
     modelsDir,
     version,
     theme,
+    config,
+    logicalCores,
+    recordingsMb,
+    recordingCount,
     floatingBar,
     onToggleTheme,
     onCheckUpdates,
+    onOpenReport,
+    onClearRecordings,
+    onConfigChange,
     onFloatingChange,
   }
 ) {
+  const cfg = config || {};
+  const maxCores = Math.max(1, Number(logicalCores) || 4);
   const fb = floatingBar || {
     enabled: false,
     mode: "free",
@@ -62,10 +71,93 @@ export function renderSettingsView(
       </div>
       <div class="setting-row">
         <div>
-          <div class="row-title">گزارش خطا و پشتیبانی</div>
-          <div class="page-subtitle">غیرفعال در نسخه آزمایشی — ارسال لاگ دسکتاپ به t.me/itscoda_9x</div>
+          <div class="row-title">بازه بررسی خودکار آپدیت</div>
+          <div class="page-subtitle">بررسی بی‌صدا در پس‌زمینه با تایم‌اوت ۱۰ ثانیه</div>
         </div>
-        <button class="btn" type="button" disabled title="به‌زودی فعال می‌شود">گزارش باگ</button>
+        <select class="text-input select-input" id="settingsUpdateInterval" style="max-width:180px">
+          <option value="off" ${cfg.updateCheckInterval === "off" ? "selected" : ""}>خاموش</option>
+          <option value="hourly" ${cfg.updateCheckInterval === "hourly" ? "selected" : ""}>ساعتی</option>
+          <option value="daily" ${(cfg.updateCheckInterval || "daily") === "daily" ? "selected" : ""}>روزانه</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="row-title">گزارش خطا و پشتیبانی</div>
+          <div class="page-subtitle">ساخت فایل گزارش فنی بدون صدا یا متن شخصی</div>
+        </div>
+        <button class="btn" id="btnOpenReportModal" type="button">گزارش باگ</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="section-title">
+        <span>تنظیمات پیشرفته صدا و ضبط</span>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="row-title">تقویت صدای میکروفون (Gain)</div>
+          <div class="page-subtitle">افزایش یا کاهش سطح ورودی با Soft Clipping ایمن (0.5x تا 3.0x)</div>
+        </div>
+        <div class="range-control">
+          <input id="settingsMicGainSlider" type="range" min="0.5" max="3.0" step="0.1" value="${Number(cfg.micGain ?? 1.0).toFixed(1)}">
+          <span class="version-badge" id="settingsMicGainValue">${Number(cfg.micGain ?? 1.0).toFixed(1)}x</span>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="row-title">شنیدن صدای خودم (Mic Monitor)</div>
+          <div class="page-subtitle">پخش زنده ورودی پردازش‌شده برای تست کیفیت (پیش‌فرض خاموش)</div>
+        </div>
+        <button class="btn btn-toggle ${cfg.micMonitorEnabled ? "active" : ""}" id="settingsMicMonitorToggle" type="button">
+          ${cfg.micMonitorEnabled ? "روشن" : "خاموش"}
+        </button>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="row-title">ذخیره خودکار صدا برای بازبینی</div>
+          <div class="page-subtitle" id="settingsRecordingsUsage">فضای مصرفی: ${Number(recordingsMb || 0).toFixed(2)} MB (${recordingCount || 0} فایل) — 100% محلی</div>
+        </div>
+        <div class="toolbar-group">
+          <button class="btn btn-sm" id="btnClearRecordings" type="button">پاک کردن ضبط‌ها</button>
+          <button class="btn btn-toggle ${cfg.saveRecordings ? "active" : ""}" id="settingsSaveRecordingsToggle" type="button">
+            ${cfg.saveRecordings ? "روشن" : "خاموش"}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="section-title">
+        <span>محدودیت منابع و سخت‌سازی</span>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="row-title">تعداد رشته‌های CPU برای ASR</div>
+          <div class="page-subtitle">حداقل 1 تا حداکثر ${maxCores} رشته منطقی</div>
+        </div>
+        <div class="numeric-setting">
+          <input class="text-input ltr numeric-input" id="settingsCpuThreads" type="number" min="1" max="${maxCores}" step="1" value="${cfg.cpuThreads || Math.min(4, maxCores)}">
+          <span class="numeric-unit">T</span>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="row-title">سقف حافظه هدف (RAM)</div>
+          <div class="page-subtitle">پاکسازی کش مدل در حالت بیکار هنگام نزدیک شدن به سقف</div>
+        </div>
+        <div class="numeric-setting">
+          <input class="text-input ltr numeric-input" id="settingsMemoryLimit" type="number" min="128" max="4096" step="64" value="${cfg.memoryLimitMb || 512}">
+          <span class="numeric-unit">MB</span>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="row-title">غیرفعال‌سازی DevTools و کلیک راست</div>
+          <div class="page-subtitle">حالت سخت‌سازی‌شده برای استفاده روزمره شبیه اپ بومی</div>
+        </div>
+        <button class="btn btn-toggle ${cfg.disableDevtools ? "active" : ""}" id="settingsDisableDevtoolsToggle" type="button">
+          ${cfg.disableDevtools ? "فعال" : "غیرفعال"}
+        </button>
       </div>
     </div>
 
@@ -131,6 +223,66 @@ export function renderSettingsView(
   container
     .querySelector("#btnCheckUpdates")
     .addEventListener("click", onCheckUpdates);
+  container
+    .querySelector("#btnOpenReportModal")
+    .addEventListener("click", onOpenReport);
+  container
+    .querySelector("#btnClearRecordings")
+    .addEventListener("click", onClearRecordings);
+
+  container
+    .querySelector("#settingsUpdateInterval")
+    .addEventListener("change", (e) => {
+      onConfigChange({ updateCheckInterval: e.target.value });
+    });
+
+  const gainSlider = container.querySelector("#settingsMicGainSlider");
+  const gainVal = container.querySelector("#settingsMicGainValue");
+  gainSlider.addEventListener("input", () => {
+    const val = Number(gainSlider.value) || 1.0;
+    if (gainVal) {
+      gainVal.textContent = `${val.toFixed(1)}x`;
+    }
+    onConfigChange({ micGain: val }, true);
+  });
+
+  const monitorBtn = container.querySelector("#settingsMicMonitorToggle");
+  monitorBtn.addEventListener("click", () => {
+    const next = !monitorBtn.classList.contains("active");
+    monitorBtn.classList.toggle("active", next);
+    monitorBtn.textContent = next ? "روشن" : "خاموش";
+    onConfigChange({ micMonitorEnabled: next }, true);
+  });
+
+  const saveRecBtn = container.querySelector("#settingsSaveRecordingsToggle");
+  saveRecBtn.addEventListener("click", () => {
+    const next = !saveRecBtn.classList.contains("active");
+    saveRecBtn.classList.toggle("active", next);
+    saveRecBtn.textContent = next ? "روشن" : "خاموش";
+    onConfigChange({ saveRecordings: next });
+  });
+
+  const cpuInput = container.querySelector("#settingsCpuThreads");
+  cpuInput.addEventListener("change", () => {
+    const next = Math.max(1, Math.min(maxCores, Math.round(Number(cpuInput.value) || 2)));
+    cpuInput.value = String(next);
+    onConfigChange({ cpuThreads: next });
+  });
+
+  const memInput = container.querySelector("#settingsMemoryLimit");
+  memInput.addEventListener("change", () => {
+    const next = Math.max(128, Math.min(4096, Math.round(Number(memInput.value) || 512)));
+    memInput.value = String(next);
+    onConfigChange({ memoryLimitMb: next });
+  });
+
+  const devBtn = container.querySelector("#settingsDisableDevtoolsToggle");
+  devBtn.addEventListener("click", () => {
+    const next = !devBtn.classList.contains("active");
+    devBtn.classList.toggle("active", next);
+    devBtn.textContent = next ? "فعال" : "غیرفعال";
+    onConfigChange({ disableDevtools: next });
+  });
 
   container.querySelector("#fbToggleEnabled").addEventListener("click", () => {
     const current = Boolean(floatingBar?.enabled);
@@ -194,6 +346,13 @@ export function updateSettingsPaths({ modelsDir, version }) {
   }
   if (versionEl && version) {
     versionEl.textContent = `نسخه فعلی: ${version}`;
+  }
+}
+
+export function updateSettingsRecordingsUsage(recordingsMb, recordingCount) {
+  const el = document.getElementById("settingsRecordingsUsage");
+  if (el) {
+    el.textContent = `فضای مصرفی: ${Number(recordingsMb || 0).toFixed(2)} MB (${recordingCount || 0} فایل) — 100% محلی`;
   }
 }
 

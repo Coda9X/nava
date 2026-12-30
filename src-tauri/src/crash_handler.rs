@@ -110,6 +110,33 @@ pub fn write_diagnostic_log(
     }
 }
 
+pub fn generate_manual_diagnostic_report(
+    models: &[crate::models::ModelInfo],
+    models_dir: &std::path::Path,
+) -> CrashReportInfo {
+    let mut lines = Vec::new();
+    for m in models {
+        if !m.installed {
+            continue;
+        }
+        let path = models_dir.join(&m.filename);
+        let hash = crate::model_catalog::compute_file_sha256(&path)
+            .unwrap_or_else(|| "unavailable".to_string());
+        lines.push(format!("{} ({:?}) sha256={hash}", m.filename, m.status));
+    }
+    let models_summary = if lines.is_empty() {
+        "none".to_string()
+    } else {
+        lines.join("\n")
+    };
+    let os_ver = sysinfo::System::long_os_version()
+        .unwrap_or_else(|| format!("{} {}", env::consts::OS, env::consts::ARCH));
+    let message = format!(
+        "Manual Diagnostic Export\nOS Detail: {os_ver}\nInstalled Models:\n{models_summary}\nPrivacy: No user audio, recordings, or transcribed text included."
+    );
+    write_diagnostic_log("manual_report", &message, None, None, "user-initiated")
+}
+
 pub fn emit_crash_report(app: Option<&AppHandle>, info: &CrashReportInfo) {
     if let Some(handle) = app {
         let _ = handle.emit(CRASH_REPORT_EVENT, info);

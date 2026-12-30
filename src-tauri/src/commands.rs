@@ -4,12 +4,17 @@ use crate::asr_engine::{
 };
 use crate::audio_decoder::{decode_audio_to_16k_mono_with_stage, read_wav_16k_mono_direct};
 use crate::config::{self, AppConfig, CustomModelMeta};
+use crate::crash_handler::{self, CrashReportInfo};
 use crate::floating_window::{self, FLOATING_CONFIG_UPDATED_EVENT, FLOATING_WINDOW_LABEL};
+use crate::loopback::{self, LoopbackCapabilities, WindowTargetInfo};
 use crate::mic::{self, DictationStateSnapshot, MicDeviceInfo};
 use crate::model_catalog::{self, RemoteCatalogResult};
 use crate::models::{scan_models_in_dir_with_custom, ModelInfo, ModelKind, ModelStatus};
 use crate::stats::{self, AppStats, StatsSummary};
-use crate::storage::{calculate_storage_stats, StorageStats};
+use crate::storage::{
+    calculate_storage_stats, clear_recordings_in_dir, list_recordings_in_dir, RecordingInfo,
+    StorageStats,
+};
 use crate::system_stats::{read_current_stats, SystemStats};
 use crate::typer::{self, CueKind, TargetLockInfo};
 use crate::window_manager::{destroy_main_window, minimize_main_window};
@@ -149,9 +154,14 @@ pub async fn transcribe_audio_file(
             None,
         );
         let state = app_for_task.state::<AppState>();
+        let cpu_threads = state
+            .config
+            .lock()
+            .map(|c| c.cpu_threads as usize)
+            .unwrap_or(2);
         let models = {
             let mut engine = state.asr_engine.lock().map_err(|err| err.to_string())?;
-            engine.load_models_arc(&asr_path, &vad_path)?
+            engine.load_models_arc_with_threads(&asr_path, &vad_path, cpu_threads)?
         };
 
         emit_transcribe_stage(
@@ -644,10 +654,24 @@ pub fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
 }
 
 #[tauri::command]
-pub fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, String> {
+pub fn save_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: AppConfig,
+) -> Result<AppConfig, String> {
     let saved = config::save_config(&config).map_err(|err| err.to_string())?;
     let mut guard = state.config.lock().map_err(|err| err.to_string())?;
     *guard = saved.clone();
+    drop(guard);
+
+    let hardened = cfg!(feature = "hardened") || saved.disable_devtools;
+    if let Some(main_win) = app.get_webview_window(crate::window_manager::MAIN_WINDOW_LABEL) {
+        crate::apply_hardening(&main_win, hardened);
+    }
+    if let Some(float_win) = app.get_webview_window(FLOATING_WINDOW_LABEL) {
+        crate::apply_hardening(&float_win, hardened);
+        let _ = app.emit_to(FLOATING_WINDOW_LABEL, FLOATING_CONFIG_UPDATED_EVENT, &saved);
+    }
     Ok(saved)
 }
 
@@ -669,6 +693,83 @@ pub fn minimize_window(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn close_to_tray(app: AppHandle) -> Result<(), String> {
     destroy_main_window(&app).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn export_diagnostic_report(state: State<'_, AppState>) -> Result<CrashReportInfo, String> {
+    let dir = config::models_dir();
+    let custom_models = state
+        .config
+        .lock()
+        .map_err(|err| err.to_string())?
+        .custom_models
+        .clone();
+    tokio::task::spawn_blocking(move || {
+        let models = scan_models_in_dir_with_custom(&dir, &custom_models);
+        crash_handler::generate_manual_diagnostic_report(&models, &dir)
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn get_loopback_capabilities() -> LoopbackCapabilities {
+    loopback::capabilities()
+}
+
+#[tauri::command]
+pub fn list_capturable_windows() -> Vec<WindowTargetInfo> {
+    loopback::list_capturable_windows()
+}
+
+#[tauri::command]
+pub async fn list_recordings() -> Result<Vec<RecordingInfo>, String> {
+    let dir = config::recordings_dir();
+    tokio::task::spawn_blocking(move || list_recordings_in_dir(&dir))
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn clear_recordings() -> Result<u64, String> {
+    let dir = config::recordings_dir();
+    tokio::task::spawn_blocking(move || clear_recordings_in_dir(&dir))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub fn set_mic_gain(state: State<'_, AppState>, gain: f32) -> Result<f32, String> {
+    let clamped = if gain.is_finite() {
+        (gain.clamp(0.5, 3.0) * 100.0).round() / 100.0
+    } else {
+        1.0
+    };
+    if let Ok(mic_guard) = state.mic.lock() {
+        mic_guard.set_gain(clamped);
+    }
+    let mut cfg = state.config.lock().map_err(|err| err.to_string())?;
+    cfg.mic_gain = clamped;
+    let saved = config::save_config(&cfg).map_err(|err| err.to_string())?;
+    *cfg = saved;
+    Ok(clamped)
+}
+
+#[tauri::command]
+pub fn set_mic_monitor(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    if let Ok(mic_guard) = state.mic.lock() {
+        mic_guard.set_monitor(enabled);
+    }
+    let mut cfg = state.config.lock().map_err(|err| err.to_string())?;
+    cfg.mic_monitor_enabled = enabled;
+    let saved = config::save_config(&cfg).map_err(|err| err.to_string())?;
+    *cfg = saved;
+    Ok(enabled)
+}
+
+#[tauri::command]
+pub fn get_logical_cpu_count() -> u32 {
+    config::logical_cpu_count()
 }
 
 #[tauri::command]
@@ -697,8 +798,8 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, Stri
     }
 
     let updater = app.updater().map_err(|err| err.to_string())?;
-    match updater.check().await {
-        Ok(Some(update)) => Ok(UpdateCheckResult {
+    match tokio::time::timeout(std::time::Duration::from_secs(10), updater.check()).await {
+        Ok(Ok(Some(update))) => Ok(UpdateCheckResult {
             configured: true,
             available: true,
             current_version,
@@ -706,7 +807,7 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, Stri
             notes: update.body.clone(),
             message: format!("نسخه جدید {} در دسترس است.", update.version),
         }),
-        Ok(None) => Ok(UpdateCheckResult {
+        Ok(Ok(None)) => Ok(UpdateCheckResult {
             configured: true,
             available: false,
             current_version,
@@ -714,6 +815,7 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, Stri
             notes: None,
             message: "شما از آخرین نسخه Nava استفاده می‌کنید.".to_string(),
         }),
-        Err(err) => Err(format!("خطا در بررسی آپدیت: {err}")),
+        Ok(Err(err)) => Err(format!("خطا در بررسی آپدیت: {err}")),
+        Err(_) => Err("زمان بررسی آپدیت به پایان رسید (تایم‌اوت ۱۰ ثانیه).".to_string()),
     }
 }

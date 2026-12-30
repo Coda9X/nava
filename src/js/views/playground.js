@@ -18,7 +18,16 @@ function fileBaseName(filePath) {
 
 export function renderPlaygroundView(
   container,
-  { onSelectFile, onTranscribe, onCopyText, onClearLive, onToggleStream, onDownloadVad }
+  {
+    onSelectFile,
+    onTranscribe,
+    onCopyText,
+    onClearLive,
+    onClearFileOutput,
+    onToggleStream,
+    onDownloadVad,
+    onCaptureSourceChange,
+  }
 ) {
   container.innerHTML = `
     <div class="page-header">
@@ -80,6 +89,15 @@ export function renderPlaygroundView(
       </div>
 
       <div class="field-group">
+        <label class="field-label" for="playgroundCaptureSource">منبع ضبط</label>
+        <select class="text-input select-input" id="playgroundCaptureSource">
+          <option value="mic">میکروفون</option>
+          <option value="desktop">صدای کل دسکتاپ (All Desktop)</option>
+          <option value="window" id="playgroundWindowSourceOpt">پنجره مشخص</option>
+        </select>
+      </div>
+
+      <div class="field-group">
         <label class="field-label" for="playgroundMicSelect">میکروفون ورودی</label>
         <select class="text-input select-input" id="playgroundMicSelect"></select>
       </div>
@@ -89,6 +107,10 @@ export function renderPlaygroundView(
           ${renderIcon("playground")}
           <span id="btnStreamLabel">شروع استریم</span>
         </button>
+      </div>
+
+      <div class="playground-option-row hidden" id="playgroundLoopbackNotice">
+        <span class="page-subtitle" id="playgroundLoopbackNoticeText"></span>
       </div>
     </div>
 
@@ -161,6 +183,13 @@ export function renderPlaygroundView(
   container.querySelector("#playgroundDownloadVadBtn").addEventListener("click", onDownloadVad);
   container.querySelector("#btnCopyLiveTranscript").addEventListener("click", onCopyText);
   container.querySelector("#btnClearLiveTranscript").addEventListener("click", onClearLive);
+  container
+    .querySelector("#playgroundCaptureSource")
+    .addEventListener("change", (event) => {
+      if (onCaptureSourceChange) {
+        onCaptureSourceChange(event.target.value);
+      }
+    });
 
   container.querySelector("#btnPickAudio").addEventListener("click", onSelectFile);
   container.querySelector("#btnTranscribe").addEventListener("click", () => {
@@ -184,7 +213,32 @@ export function renderPlaygroundView(
     if (copyBtn) {
       onCopyText();
     }
+    const clearFileBtn = event.target.closest("#btnClearFileTranscript");
+    if (clearFileBtn && onClearFileOutput) {
+      onClearFileOutput();
+    }
   });
+}
+
+export function updatePlaygroundLoopbackCapabilities(caps, selectedSource) {
+  const select = document.getElementById("playgroundCaptureSource");
+  const windowOpt = document.getElementById("playgroundWindowSourceOpt");
+  const noticeRow = document.getElementById("playgroundLoopbackNotice");
+  const noticeText = document.getElementById("playgroundLoopbackNoticeText");
+  if (select && selectedSource) {
+    select.value = selectedSource;
+  }
+  if (windowOpt && caps) {
+    windowOpt.disabled = !caps.perWindowSupported;
+  }
+  if (noticeRow && noticeText) {
+    if (caps && caps.notice) {
+      noticeText.textContent = caps.notice;
+      noticeRow.classList.remove("hidden");
+    } else {
+      noticeRow.classList.add("hidden");
+    }
+  }
 }
 
 export function updatePlaygroundModels(models, selectedLanguage) {
@@ -525,6 +579,9 @@ export function renderPlaygroundResult(result) {
         <button class="btn btn-sm" id="btnCopyTranscript" type="button">
           ${renderIcon("copy")}
           <span>کپی متن</span>
+        </button>
+        <button class="btn btn-sm" id="btnClearFileTranscript" type="button">
+          <span>پاک‌کردن</span>
         </button>
       </div>
     </div>

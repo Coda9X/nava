@@ -3,6 +3,9 @@ import { showToast } from "./toast.js";
 import { renderTitlebar, updateTitlebarVersion } from "./components/titlebar.js";
 import { renderSidebar, updateSidebarThemeLabel } from "./components/sidebar.js";
 import { showCrashModal } from "./components/crash_modal.js";
+import { showAboutModal } from "./components/about_modal.js";
+import { showReportModal } from "./components/report_modal.js";
+import { installCustomTooltips } from "./components/tooltip.js";
 import {
   renderDashboardView,
   updateDashboardModels,
@@ -20,6 +23,7 @@ import {
   updatePlaygroundLivePartial,
   updatePlaygroundLiveWords,
   updatePlaygroundLoadingStage,
+  updatePlaygroundLoopbackCapabilities,
   updatePlaygroundMicLevel,
   updatePlaygroundMics,
   updatePlaygroundModels,
@@ -27,7 +31,7 @@ import {
   updatePlaygroundStreamState,
   updatePlaygroundVadStatus,
 } from "./views/playground.js";
-import { renderLibraryView } from "./views/library.js";
+import { renderLibraryView, updateLibraryRecordings } from "./views/library.js";
 import { renderStatsView, updateStatsView } from "./views/stats.js";
 import {
   renderModelsView,
@@ -40,6 +44,7 @@ import {
   renderSettingsView,
   updateFloatingSettingsUI,
   updateSettingsPaths,
+  updateSettingsRecordingsUsage,
   updateSettingsThemeButton,
 } from "./views/settings.js";
 
@@ -54,6 +59,11 @@ const appState = {
   bypassConversion: false,
   lastTranscriptText: "",
   lastModels: [],
+  logicalCores: 4,
+  recordingsMb: 0,
+  recordingCount: 0,
+  loopbackCaps: null,
+  updateTimerId: null,
   streamRecording: false,
   streamWords: [],
   streamText: "",
@@ -63,6 +73,14 @@ const appState = {
     autoCheckUpdates: true,
     launchMinimized: false,
     useSystemProxy: true,
+    updateCheckInterval: "daily",
+    saveRecordings: false,
+    micGain: 1.0,
+    micMonitorEnabled: false,
+    cpuThreads: 2,
+    memoryLimitMb: 512,
+    captureSource: "mic",
+    disableDevtools: false,
     customModels: [],
     floatingBar: {
       enabled: false,
@@ -102,6 +120,120 @@ function switchView(viewId) {
   if (viewId === "stats") {
     refreshLocalStats();
   }
+  if (viewId === "library") {
+    refreshLibraryRecordings();
+  }
+}
+
+function applyHardeningGuard(enabled) {
+  window.__navaHardened = Boolean(enabled);
+}
+
+function installHardeningListeners() {
+  window.addEventListener(
+    "contextmenu",
+    (event) => {
+      if (window.__navaHardened) {
+        event.preventDefault();
+      }
+    },
+    { capture: true }
+  );
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (!window.__navaHardened) {
+        return;
+      }
+      const key = (event.key || "").toLowerCase();
+      const ctrlShift = event.ctrlKey && event.shiftKey;
+      if (
+        key === "f12" ||
+        (ctrlShift && (key === "i" || key === "j")) ||
+        (event.ctrlKey && key === "u")
+      ) {
+        event.preventDefault();
+      }
+    },
+    { capture: true }
+  );
+}
+
+function scheduleUpdateChecks() {
+  if (appState.updateTimerId) {
+    clearInterval(appState.updateTimerId);
+    appState.updateTimerId = null;
+  }
+  const intervalMode = appState.config.updateCheckInterval || "daily";
+  if (intervalMode === "off") {
+    return;
+  }
+  const ms = intervalMode === "hourly" ? 3_600_000 : 86_400_000;
+  appState.updateTimerId = setInterval(async () => {
+    try {
+      await ipc.checkForUpdates();
+    } catch (_err) {}
+  }, ms);
+}
+
+async function refreshLibraryRecordings() {
+  try {
+    const items = (await ipc.listRecordings()) || [];
+    updateLibraryRecordings(items);
+  } catch (_err) {
+    updateLibraryRecordings([]);
+  }
+}
+
+async function handleClearRecordings() {
+  try {
+    await ipc.clearRecordings();
+    appState.recordingsMb = 0;
+    appState.recordingCount = 0;
+    updateSettingsRecordingsUsage(0, 0);
+    await refreshLibraryRecordings();
+    await refreshModelsAndStorage(false);
+    showToast("تمامی ضبط‌های محلی پاک شدند.");
+  } catch (_err) {
+    showToast("خطا در پاک‌کردن ضبط‌ها.");
+  }
+}
+
+async function handleConfigChange(partial, liveAudio = false) {
+  appState.config = {
+    ...appState.config,
+    ...partial,
+  };
+  applyHardeningGuard(appState.config.disableDevtools);
+  if ("updateCheckInterval" in partial) {
+    scheduleUpdateChecks();
+  }
+  try {
+    if (liveAudio && "micGain" in partial) {
+      await ipc.setMicGain(appState.config.micGain);
+      return;
+    }
+    if (liveAudio && "micMonitorEnabled" in partial) {
+      await ipc.setMicMonitor(appState.config.micMonitorEnabled);
+      return;
+    }
+    const saved = await ipc.saveConfig(appState.config);
+    if (saved) {
+      appState.config = saved;
+    }
+  } catch (_err) {
+    showToast("خطا در ذخیره تنظیمات.");
+  }
+}
+
+function handleOpenInPlaygroundFromLibrary(filePath) {
+  appState.selectedAudioPath = filePath;
+  switchView("playground");
+  const modeFileBtn = document.getElementById("modeFileBtn");
+  if (modeFileBtn) {
+    modeFileBtn.click();
+  }
+  updatePlaygroundSelectedFile(filePath, appState.installedAsrModels.length > 0);
 }
 
 async function refreshInstalledAsrModels() {
@@ -368,7 +500,10 @@ async function refreshModelsAndStorage(announce = false) {
       updatePlaygroundVadStatus(models);
     }
     if (storage) {
+      appState.recordingsMb = Number(storage.recordingsMb) || 0;
+      appState.recordingCount = Number(storage.recordingCount) || 0;
       updateDashboardStorage(storage);
+      updateSettingsRecordingsUsage(appState.recordingsMb, appState.recordingCount);
     }
     await refreshInstalledAsrModels();
     if (announce) {
@@ -519,10 +654,12 @@ async function handleClose() {
 
 async function bootstrap() {
   try {
-    const [savedConfig, version, modelsDir] = await Promise.all([
+    const [savedConfig, version, modelsDir, cores, loopbackCaps] = await Promise.all([
       ipc.getConfig(),
       ipc.getAppVersion(),
       ipc.getModelsDir(),
+      ipc.getLogicalCpuCount(),
+      ipc.getLoopbackCapabilities(),
     ]);
     if (savedConfig) {
       appState.config = { ...appState.config, ...savedConfig };
@@ -533,7 +670,17 @@ async function bootstrap() {
     if (modelsDir) {
       appState.modelsDir = modelsDir;
     }
+    if (cores) {
+      appState.logicalCores = cores;
+    }
+    if (loopbackCaps) {
+      appState.loopbackCaps = loopbackCaps;
+    }
   } catch (_err) {}
+
+  installCustomTooltips();
+  installHardeningListeners();
+  applyHardeningGuard(appState.config.disableDevtools);
 
   renderTitlebar(document.getElementById("titlebar"), {
     version: appState.version,
@@ -546,6 +693,7 @@ async function bootstrap() {
     theme: appState.config.theme,
     onNavigate: switchView,
     onToggleTheme: handleToggleTheme,
+    onOpenAbout: () => showAboutModal({ version: appState.version }),
   });
 
   renderDashboardView(document.getElementById("view-dashboard"), {
@@ -557,10 +705,19 @@ async function bootstrap() {
     onTranscribe: handleTranscribeAudio,
     onCopyText: handleCopyTranscript,
     onClearLive: handleClearLiveTranscript,
+    onClearFileOutput: () => {
+      appState.lastTranscriptText = "";
+      renderPlaygroundEmpty(appState.installedAsrModels.length > 0);
+    },
     onToggleStream: handleTogglePlaygroundStream,
     onDownloadVad: handleDownloadSileroVad,
+    onCaptureSourceChange: (source) => handleConfigChange({ captureSource: source }),
   });
-  renderLibraryView(document.getElementById("view-library"));
+  renderLibraryView(document.getElementById("view-library"), {
+    onRefresh: refreshLibraryRecordings,
+    onClearRecordings: handleClearRecordings,
+    onOpenInPlayground: handleOpenInPlaygroundFromLibrary,
+  });
   renderModelsView(document.getElementById("view-models"), {
     useSystemProxy: appState.config.useSystemProxy,
     onRefreshRemote: handleRefreshRemoteModels,
@@ -572,11 +729,27 @@ async function bootstrap() {
     modelsDir: appState.modelsDir,
     version: appState.version,
     theme: appState.config.theme,
+    config: appState.config,
+    logicalCores: appState.logicalCores,
+    recordingsMb: appState.recordingsMb,
+    recordingCount: appState.recordingCount,
     floatingBar: appState.config.floatingBar,
     onToggleTheme: handleToggleTheme,
     onCheckUpdates: handleCheckUpdates,
+    onOpenReport: () =>
+      showReportModal({
+        version: appState.version,
+        onExportReport: () => ipc.exportDiagnosticReport(),
+      }),
+    onClearRecordings: handleClearRecordings,
+    onConfigChange: handleConfigChange,
     onFloatingChange: handleFloatingConfigChange,
   });
+  updatePlaygroundLoopbackCapabilities(
+    appState.loopbackCaps,
+    appState.config.captureSource
+  );
+  scheduleUpdateChecks();
   renderStatsView(document.getElementById("view-stats"), {
     onResetStats: handleResetStats,
   });

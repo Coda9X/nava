@@ -9,7 +9,10 @@ const navItems = [
   { id: "stats", label: "اطلاعات", icon: "stats" },
 ];
 
-export function renderSidebar(container, { activeView, theme, onNavigate, onToggleTheme }) {
+export function renderSidebar(
+  container,
+  { activeView, theme, onNavigate, onToggleTheme, onOpenAbout }
+) {
   const navMarkup = navItems
     .map(
       (item) => `
@@ -24,10 +27,15 @@ export function renderSidebar(container, { activeView, theme, onNavigate, onTogg
   container.innerHTML = `
     <nav class="nav-list">${navMarkup}</nav>
     <div class="sidebar-footer">
-      <button class="theme-toggle" id="themeToggle" type="button">
-        <span id="themeLabel">${theme === "dark" ? "تم روشن" : "تم تاریک"}</span>
-        ${renderIcon("theme")}
-      </button>
+      <div class="sidebar-footer-row">
+        <button class="theme-toggle" id="themeToggle" type="button">
+          <span id="themeLabel">${theme === "dark" ? "تم روشن" : "تم تاریک"}</span>
+          ${renderIcon("theme")}
+        </button>
+        <button class="info-icon-btn" id="btnOpenAbout" type="button" data-tooltip="درباره Nava" aria-label="درباره Nava">
+          ${renderIcon("info")}
+        </button>
+      </div>
       <div class="tray-note">
         <span class="brand-dot tray-online"></span>
         <span>فعال در System Tray</span>
@@ -46,6 +54,7 @@ export function renderSidebar(container, { activeView, theme, onNavigate, onTogg
   });
 
   container.querySelector("#themeToggle").addEventListener("click", onToggleTheme);
+  container.querySelector("#btnOpenAbout").addEventListener("click", onOpenAbout);
 }
 
 export function updateSidebarThemeLabel(theme) {

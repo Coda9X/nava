@@ -841,3 +841,105 @@
 .loading-stage-wrap .progress-bar {
   margin-top: 0;
 }
+
+.sidebar-footer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sidebar-footer-row .theme-toggle {
+  flex: 1;
+}
+
+.info-icon-btn {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  border-radius: var(--radius-md);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.info-icon-btn:hover {
+  background: var(--bg-card-hover);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.about-modal-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.about-meta-row,
+.about-links-row,
+.report-step-row,
+.report-links-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.report-status-text {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.nava-tooltip {
+  position: fixed;
+  z-index: 10000;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  white-space: nowrap;
+}
+
+.nava-tooltip.show {
+  opacity: 1;
+}
+
+.range-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.range-control input[type="range"] {
+  width: 140px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.ltr-text {
+  direction: ltr;
+  text-align: left;
+}
+
+button,
+.nav-item,
+.row-title,
+.section-title,
+.page-title {
+  user-select: none;
+}
+
+.transcript-box,
+.live-partial-box,
+.word-text {
+  user-select: text;
+}

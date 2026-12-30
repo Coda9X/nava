@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 const APP_DIR_NAME: &str = "Nava";
 const MODELS_DIR_NAME: &str = "models";
+const RECORDINGS_DIR_NAME: &str = "recordings";
 const CONFIG_FILE_NAME: &str = "config.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -82,7 +83,7 @@ impl Default for FloatingBarConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     pub theme: String,
@@ -90,6 +91,22 @@ pub struct AppConfig {
     pub launch_minimized: bool,
     #[serde(default = "default_true")]
     pub use_system_proxy: bool,
+    #[serde(default = "default_update_interval")]
+    pub update_check_interval: String,
+    #[serde(default)]
+    pub save_recordings: bool,
+    #[serde(default = "default_mic_gain")]
+    pub mic_gain: f32,
+    #[serde(default)]
+    pub mic_monitor_enabled: bool,
+    #[serde(default = "default_cpu_threads")]
+    pub cpu_threads: u32,
+    #[serde(default = "default_memory_limit_mb")]
+    pub memory_limit_mb: u32,
+    #[serde(default = "default_capture_source")]
+    pub capture_source: String,
+    #[serde(default)]
+    pub disable_devtools: bool,
     #[serde(default)]
     pub custom_models: Vec<CustomModelMeta>,
     #[serde(default)]
@@ -100,6 +117,33 @@ fn default_true() -> bool {
     true
 }
 
+fn default_update_interval() -> String {
+    "daily".to_string()
+}
+
+fn default_mic_gain() -> f32 {
+    1.0
+}
+
+pub fn logical_cpu_count() -> u32 {
+    std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(2)
+        .max(1)
+}
+
+fn default_cpu_threads() -> u32 {
+    logical_cpu_count().clamp(2, 4)
+}
+
+fn default_memory_limit_mb() -> u32 {
+    512
+}
+
+fn default_capture_source() -> String {
+    "mic".to_string()
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -107,6 +151,14 @@ impl Default for AppConfig {
             auto_check_updates: true,
             launch_minimized: false,
             use_system_proxy: true,
+            update_check_interval: default_update_interval(),
+            save_recordings: false,
+            mic_gain: default_mic_gain(),
+            mic_monitor_enabled: false,
+            cpu_threads: default_cpu_threads(),
+            memory_limit_mb: default_memory_limit_mb(),
+            capture_source: default_capture_source(),
+            disable_devtools: cfg!(feature = "hardened"),
             custom_models: Vec::new(),
             floating_bar: FloatingBarConfig::default(),
         }
@@ -117,6 +169,28 @@ impl AppConfig {
     pub fn normalized(mut self) -> Self {
         if self.theme != "light" && self.theme != "dark" {
             self.theme = "dark".to_string();
+        }
+        if self.update_check_interval != "off"
+            && self.update_check_interval != "hourly"
+            && self.update_check_interval != "daily"
+        {
+            self.update_check_interval = default_update_interval();
+        }
+        if !self.mic_gain.is_finite() {
+            self.mic_gain = default_mic_gain();
+        }
+        self.mic_gain = (self.mic_gain.clamp(0.5, 3.0) * 100.0).round() / 100.0;
+        let max_threads = logical_cpu_count().max(1);
+        self.cpu_threads = self.cpu_threads.clamp(1, max_threads);
+        self.memory_limit_mb = self.memory_limit_mb.clamp(128, 4096);
+        if self.capture_source != "mic"
+            && self.capture_source != "desktop"
+            && self.capture_source != "window"
+        {
+            self.capture_source = default_capture_source();
+        }
+        if cfg!(feature = "hardened") {
+            self.disable_devtools = true;
         }
         if self.floating_bar.mode != "free" && self.floating_bar.mode != "dock" {
             self.floating_bar.mode = default_floating_mode();
@@ -165,6 +239,10 @@ pub fn models_dir() -> PathBuf {
     app_data_dir().join(MODELS_DIR_NAME)
 }
 
+pub fn recordings_dir() -> PathBuf {
+    app_data_dir().join(RECORDINGS_DIR_NAME)
+}
+
 pub fn config_path() -> PathBuf {
     app_data_dir().join(CONFIG_FILE_NAME)
 }
@@ -172,6 +250,7 @@ pub fn config_path() -> PathBuf {
 pub fn ensure_app_directories() -> io::Result<()> {
     fs::create_dir_all(app_data_dir())?;
     fs::create_dir_all(models_dir())?;
+    fs::create_dir_all(recordings_dir())?;
     Ok(())
 }
 
@@ -236,6 +315,14 @@ mod tests {
             auto_check_updates: false,
             launch_minimized: true,
             use_system_proxy: false,
+            update_check_interval: "hourly".to_string(),
+            save_recordings: true,
+            mic_gain: 1.5,
+            mic_monitor_enabled: true,
+            cpu_threads: 2,
+            memory_limit_mb: 768,
+            capture_source: "desktop".to_string(),
+            disable_devtools: false,
             custom_models: vec![CustomModelMeta {
                 slug: "fa".to_string(),
                 label: "Persian Custom".to_string(),
@@ -265,6 +352,24 @@ mod tests {
         assert_eq!(invalid.normalized().theme, "dark");
 
         let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn clamps_phase3_settings() {
+        let cfg = AppConfig {
+            update_check_interval: "bogus".to_string(),
+            mic_gain: 9.0,
+            cpu_threads: 0,
+            memory_limit_mb: 32,
+            capture_source: "invalid".to_string(),
+            ..AppConfig::default()
+        }
+        .normalized();
+        assert_eq!(cfg.update_check_interval, "daily");
+        assert_eq!(cfg.mic_gain, 3.0);
+        assert_eq!(cfg.cpu_threads, 1);
+        assert_eq!(cfg.memory_limit_mb, 128);
+        assert_eq!(cfg.capture_source, "mic");
     }
 
     #[test]

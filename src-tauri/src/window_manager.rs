@@ -7,24 +7,29 @@ const MIN_WIDTH: f64 = 760.0;
 const MIN_HEIGHT: f64 = 520.0;
 
 pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
+    let hardened = crate::is_hardened_for_app(app);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        crate::apply_hardening(&window, hardened);
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
         return Ok(());
     }
 
-    WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
-        .title("Nava")
-        .decorations(false)
-        .transparent(false)
-        .resizable(true)
-        .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
-        .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
-        .center()
-        .focused(true)
-        .build()?;
+    let window =
+        WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+            .title("Nava")
+            .decorations(false)
+            .transparent(false)
+            .resizable(true)
+            .devtools(!hardened)
+            .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
+            .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
+            .center()
+            .focused(true)
+            .build()?;
 
+    crate::apply_hardening(&window, hardened);
     Ok(())
 }
 

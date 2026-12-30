@@ -138,6 +138,7 @@ fn collect_monitors(app: &AppHandle) -> Vec<MonitorRect> {
 }
 
 pub fn create_floating_window(app: &AppHandle, cfg: &FloatingBarConfig) -> tauri::Result<()> {
+    let hardened = crate::is_hardened_for_app(app);
     let (width, height) = scaled_dimensions(cfg.scale_percent);
     let monitors = collect_monitors(app);
     let (mut x, mut y) =
@@ -151,6 +152,7 @@ pub fn create_floating_window(app: &AppHandle, cfg: &FloatingBarConfig) -> tauri
     }
 
     if let Some(existing) = app.get_webview_window(FLOATING_WINDOW_LABEL) {
+        crate::apply_hardening(&existing, hardened);
         let _ = existing.set_size(PhysicalSize::new(width as u32, height as u32));
         let _ = existing.set_position(PhysicalPosition::new(x, y));
         let _ = existing.show();
@@ -172,10 +174,12 @@ pub fn create_floating_window(app: &AppHandle, cfg: &FloatingBarConfig) -> tauri
     .resizable(false)
     .focused(false)
     .visible(false)
+    .devtools(!hardened)
     .inner_size(width, height)
     .position(x as f64, y as f64)
     .build()?;
 
+    crate::apply_hardening(&window, hardened);
     apply_no_activate_style(&window);
     Ok(())
 }

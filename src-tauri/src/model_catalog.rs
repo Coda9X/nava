@@ -21,6 +21,22 @@ const GH_DOWNLOAD_BASE: &str = "https://raw.githubusercontent.com/dkaraush/tinya
 
 pub const DOWNLOAD_PROGRESS_EVENT: &str = "model-download-progress";
 
+pub fn compute_file_sha256(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let read_len = file.read(&mut buf).ok()?;
+        if read_len == 0 {
+            break;
+        }
+        hasher.update(&buf[..read_len]);
+    }
+    let digest = hasher.finalize();
+    Some(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteModelInfo {
@@ -33,6 +49,9 @@ pub struct RemoteModelInfo {
     pub download_url: String,
     pub fallback_url: String,
     pub installed: bool,
+    pub local_sha256: Option<String>,
+    pub remote_sha256: Option<String>,
+    pub update_available: bool,
     pub kind: ModelKind,
 }
 
@@ -276,7 +295,13 @@ fn build_remote_model(
     } else {
         (gh_url, hf_url)
     };
-    let installed = models_dir.join(&target_filename).exists();
+    let local_path = models_dir.join(&target_filename);
+    let installed = local_path.exists();
+    let local_sha256 = if installed {
+        compute_file_sha256(&local_path)
+    } else {
+        None
+    };
 
     RemoteModelInfo {
         slug,
@@ -288,6 +313,9 @@ fn build_remote_model(
         download_url,
         fallback_url,
         installed,
+        local_sha256,
+        remote_sha256: None,
+        update_available: false,
         kind: kind_from_filename(&filename),
     }
 }

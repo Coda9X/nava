@@ -147,7 +147,41 @@ function toggleMenu(menu, trigger) {
   }
 }
 
+function applyHardeningGuard(enabled) {
+  window.__navaHardened = Boolean(enabled);
+}
+
+window.addEventListener(
+  "contextmenu",
+  (event) => {
+    if (window.__navaHardened) {
+      event.preventDefault();
+    }
+  },
+  { capture: true }
+);
+
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (!window.__navaHardened) {
+      return;
+    }
+    const key = (event.key || "").toLowerCase();
+    const ctrlShift = event.ctrlKey && event.shiftKey;
+    if (
+      key === "f12" ||
+      (ctrlShift && (key === "i" || key === "j")) ||
+      (event.ctrlKey && key === "u")
+    ) {
+      event.preventDefault();
+    }
+  },
+  { capture: true }
+);
+
 function applyBarAppearance(config) {
+  applyHardeningGuard(config?.disableDevtools);
   const theme = config?.theme === "light" ? "light" : "dark";
   document.documentElement.setAttribute("data-theme", theme);
   const fb = config?.floatingBar || {};

@@ -3,14 +3,17 @@ use crate::asr_engine::{
     WordTimestamp,
 };
 use crate::audio_decoder::{StreamingResampler, TARGET_SAMPLE_RATE};
+use crate::audio_dsp::apply_gain_soft_clip;
 use crate::config;
+use crate::loopback;
+use crate::recordings::WavRecorder;
 use crate::stats;
 use crate::typer::{self, CueKind, InsertOutcome};
 use crate::AppState;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::SampleFormat;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -51,14 +54,30 @@ enum MicMsg {
     Stop,
 }
 
-#[derive(Default)]
 pub struct MicController {
     recording: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
+    gain_bits: Arc<AtomicU32>,
+    monitor_enabled: Arc<AtomicBool>,
     stop_flag: Option<Arc<AtomicBool>>,
     stop_tx: Option<mpsc::Sender<MicMsg>>,
     language: String,
     device_name: Option<String>,
+}
+
+impl Default for MicController {
+    fn default() -> Self {
+        Self {
+            recording: Arc::new(AtomicBool::new(false)),
+            muted: Arc::new(AtomicBool::new(false)),
+            gain_bits: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            monitor_enabled: Arc::new(AtomicBool::new(false)),
+            stop_flag: None,
+            stop_tx: None,
+            language: String::new(),
+            device_name: None,
+        }
+    }
 }
 
 impl MicController {
@@ -80,6 +99,19 @@ impl MicController {
         let next = !current;
         self.muted.store(next, Ordering::SeqCst);
         next
+    }
+
+    pub fn set_gain(&self, gain: f32) {
+        let clamped = if gain.is_finite() {
+            gain.clamp(0.5, 3.0)
+        } else {
+            1.0
+        };
+        self.gain_bits.store(clamped.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_monitor(&self, enabled: bool) {
+        self.monitor_enabled.store(enabled, Ordering::Relaxed);
     }
 
     pub fn stop(&mut self) {
@@ -275,6 +307,25 @@ pub fn start_dictation_loop(
         return Ok(controller.snapshot());
     }
 
+    let (capture_source, mic_gain, monitor_enabled, save_recordings, cpu_threads) = app
+        .state::<AppState>()
+        .config
+        .lock()
+        .ok()
+        .map(|c| {
+            (
+                c.capture_source.clone(),
+                c.mic_gain,
+                c.mic_monitor_enabled,
+                c.save_recordings,
+                c.cpu_threads as usize,
+            )
+        })
+        .unwrap_or_else(|| ("mic".to_string(), 1.0, false, false, 2));
+
+    controller.set_gain(mic_gain);
+    controller.set_monitor(monitor_enabled);
+
     let models_dir = config::models_dir();
     let asr_path = resolve_model_for_language(&models_dir, &language)
         .map_err(|_| format!("مدل زبان «{language}» نصب نیست. ابتدا از تب مدل‌ها آن را دانلود کنید."))?;
@@ -282,11 +333,37 @@ pub fn start_dictation_loop(
     let vad_path = models_dir.join("silero_vad.onnx");
     verify_vad_file(&vad_path)?;
 
-    let device = find_input_device(device_name.as_deref())
-        .map_err(|_| "هیچ میکروفون فعالی پیدا نشد.".to_string())?;
-    let default_cfg = device
-        .default_input_config()
-        .map_err(|err| format!("خطا در خواندن تنظیمات میکروفون: {err}"))?;
+    let (device, default_cfg) = match capture_source.as_str() {
+        "window" => {
+            let caps = loopback::capabilities();
+            if !caps.per_window_supported {
+                return Err(caps.notice.unwrap_or_else(|| {
+                    "در این نسخه ویندوز، ضبط صدای یک پنجره مشخص پشتیبانی نمی‌شود؛ فقط صدای کل دسکتاپ در دسترس است."
+                        .to_string()
+                }));
+            }
+            let dev = loopback::find_default_loopback_device()?;
+            let cfg = dev
+                .default_output_config()
+                .map_err(|err| format!("خطا در خواندن تنظیمات صدای خروجی: {err}"))?;
+            (dev, cfg)
+        }
+        "desktop" => {
+            let dev = loopback::find_default_loopback_device()?;
+            let cfg = dev
+                .default_output_config()
+                .map_err(|err| format!("خطا در خواندن تنظیمات صدای دسکتاپ: {err}"))?;
+            (dev, cfg)
+        }
+        _ => {
+            let dev = find_input_device(device_name.as_deref())
+                .map_err(|_| "هیچ میکروفون فعالی پیدا نشد.".to_string())?;
+            let cfg = dev
+                .default_input_config()
+                .map_err(|err| format!("خطا در خواندن تنظیمات میکروفون: {err}"))?;
+            (dev, cfg)
+        }
+    };
 
     let sample_rate = default_cfg.sample_rate().0;
     let channels = default_cfg.channels() as usize;
@@ -299,6 +376,9 @@ pub fn start_dictation_loop(
     let recording_flag = controller.recording.clone();
     let muted_flag = controller.muted.clone();
     let muted_cb = controller.muted.clone();
+    let gain_bits = controller.gain_bits.clone();
+    let monitor_flag = controller.monitor_enabled.clone();
+    let is_mic_source = capture_source == "mic";
 
     recording_flag.store(true, Ordering::SeqCst);
     controller.stop_flag = Some(stop_flag);
@@ -317,7 +397,9 @@ pub fn start_dictation_loop(
                 .asr_engine
                 .lock()
                 .map_err(|err| err.to_string())
-                .and_then(|mut engine| engine.load_models_arc(&asr_path, &vad_path));
+                .and_then(|mut engine| {
+                    engine.load_models_arc_with_threads(&asr_path, &vad_path, cpu_threads)
+                });
             match load_res {
                 Ok(m) => m,
                 Err(err) => {
@@ -471,11 +553,76 @@ pub fn start_dictation_loop(
         let mut samples_16k_buf: Vec<f32> = Vec::with_capacity(4096);
         let mut total_words = 0u64;
         let mut last_target = String::new();
+        let mut recorder = if save_recordings {
+            WavRecorder::create_in_dir(&config::recordings_dir(), &lang_norm).ok()
+        } else {
+            None
+        };
+        let mut monitor_tx: Option<mpsc::Sender<Vec<f32>>> = None;
+        let _monitor_stream = if is_mic_source && monitor_flag.load(Ordering::Relaxed) {
+            let (mtx, mrx) = mpsc::channel::<Vec<f32>>();
+            let out_host = cpal::default_host();
+            let stream_opt = out_host.default_output_device().and_then(|out_dev| {
+                let out_cfg = out_dev.default_output_config().ok()?;
+                let out_ch = out_cfg.channels() as usize;
+                let cfg: cpal::StreamConfig = out_cfg.into();
+                let mut local_buf: Vec<f32> = Vec::new();
+                let m_enabled = monitor_flag.clone();
+                let s = out_dev
+                    .build_output_stream(
+                        &cfg,
+                        move |data: &mut [f32], _| {
+                            while let Ok(chunk) = mrx.try_recv() {
+                                if m_enabled.load(Ordering::Relaxed) {
+                                    local_buf.extend_from_slice(&chunk);
+                                }
+                            }
+                            let max_keep = 8192;
+                            if local_buf.len() > max_keep {
+                                let drop_n = local_buf.len() - max_keep;
+                                local_buf.drain(..drop_n);
+                            }
+                            for frame in data.chunks_mut(out_ch.max(1)) {
+                                let sample = if m_enabled.load(Ordering::Relaxed)
+                                    && !local_buf.is_empty()
+                                {
+                                    local_buf.remove(0)
+                                } else {
+                                    0.0
+                                };
+                                for out in frame.iter_mut() {
+                                    *out = sample;
+                                }
+                            }
+                        },
+                        |_| {},
+                        None,
+                    )
+                    .ok()?;
+                let _ = s.play();
+                Some(s)
+            });
+            if stream_opt.is_some() {
+                monitor_tx = Some(mtx);
+            }
+            stream_opt
+        } else {
+            None
+        };
         const PUSH_FRAME_SAMPLES: usize = 1280;
 
         while !stop_clone.load(Ordering::SeqCst) {
             match rx.recv() {
-                Ok(MicMsg::Audio(chunk)) => {
+                Ok(MicMsg::Audio(mut chunk)) => {
+                    let gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
+                    if !muted_flag.load(Ordering::Relaxed) {
+                        apply_gain_soft_clip(&mut chunk, gain);
+                    }
+                    if let Some(mtx) = monitor_tx.as_ref() {
+                        if monitor_flag.load(Ordering::Relaxed) {
+                            let _ = mtx.send(chunk.clone());
+                        }
+                    }
                     let level = if muted_flag.load(Ordering::Relaxed) {
                         0.0
                     } else {
@@ -487,6 +634,9 @@ pub fn start_dictation_loop(
                     }
                     if resampler.push_into(&chunk, &mut samples_16k_buf).is_ok() {
                         while samples_16k_buf.len() >= PUSH_FRAME_SAMPLES {
+                            if let Some(rec) = recorder.as_mut() {
+                                rec.push_f32(&samples_16k_buf[..PUSH_FRAME_SAMPLES]);
+                            }
                             let events = session.push(&samples_16k_buf[..PUSH_FRAME_SAMPLES]);
                             samples_16k_buf.drain(..PUSH_FRAME_SAMPLES);
                             handle_session_events(
@@ -508,6 +658,9 @@ pub fn start_dictation_loop(
 
         let _ = resampler.flush_into(&mut samples_16k_buf);
         if !samples_16k_buf.is_empty() {
+            if let Some(rec) = recorder.as_mut() {
+                rec.push_f32(&samples_16k_buf);
+            }
             let events = session.push(&samples_16k_buf);
             samples_16k_buf.clear();
             handle_session_events(
@@ -518,6 +671,10 @@ pub fn start_dictation_loop(
                 &mut total_words,
                 &mut last_target,
             );
+        }
+
+        if let Some(rec) = recorder.take() {
+            let _ = rec.finish();
         }
 
         let finish_events = session.finish();

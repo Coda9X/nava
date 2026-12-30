@@ -1,13 +1,16 @@
 mod asr_engine;
 mod audio_decoder;
+mod audio_dsp;
 mod commands;
 mod config;
 mod crash_handler;
 mod floating_window;
+mod loopback;
 mod mic;
 mod model_catalog;
 mod model_validator;
 mod models;
+mod recordings;
 mod stats;
 mod storage;
 mod system_stats;
@@ -33,6 +36,43 @@ pub struct AppState {
     pub stats: Mutex<AppStats>,
     pub mic: Mutex<MicController>,
     pub typer: Mutex<TyperState>,
+}
+
+pub fn is_hardened_for_app(app: &tauri::AppHandle) -> bool {
+    if cfg!(feature = "hardened") {
+        return true;
+    }
+    app.state::<AppState>()
+        .config
+        .lock()
+        .map(|c| c.disable_devtools)
+        .unwrap_or(false)
+}
+
+pub fn apply_hardening(window: &tauri::WebviewWindow, disabled: bool) {
+    let block = cfg!(feature = "hardened") || disabled;
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window.with_webview(move |webview| {
+            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+            use windows_core::Interface;
+            unsafe {
+                let controller = webview.controller();
+                if let Ok(core) = controller.CoreWebView2() {
+                    if let Ok(settings) = core.Settings() {
+                        let allow = !block;
+                        let _ = settings.SetAreDevToolsEnabled(allow);
+                        let _ = settings.SetAreDefaultContextMenusEnabled(allow);
+                        if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
+                            let _ = settings3.SetAreBrowserAcceleratorKeysEnabled(allow);
+                        }
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = block;
 }
 
 pub fn run_model_validator_cli(path_str: &str, kind: &str) -> Result<(), String> {
@@ -117,6 +157,14 @@ pub fn run() {
             commands::snap_floating_to_edge,
             commands::set_floating_dock_collapsed,
             commands::download_silero_vad,
+            commands::export_diagnostic_report,
+            commands::get_loopback_capabilities,
+            commands::list_capturable_windows,
+            commands::list_recordings,
+            commands::clear_recordings,
+            commands::set_mic_gain,
+            commands::set_mic_monitor,
+            commands::get_logical_cpu_count,
             commands::list_mic_devices,
             commands::toggle_mic_mute,
             commands::start_dictation,

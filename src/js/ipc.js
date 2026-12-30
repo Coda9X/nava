@@ -42,6 +42,14 @@ export const ipc = {
   setFloatingDockCollapsed: ({ collapsed, edge }) =>
     safeInvoke("set_floating_dock_collapsed", { collapsed, edge }),
   downloadSileroVad: () => safeInvoke("download_silero_vad"),
+  exportDiagnosticReport: () => safeInvoke("export_diagnostic_report"),
+  getLoopbackCapabilities: () => safeInvoke("get_loopback_capabilities"),
+  listCapturableWindows: () => safeInvoke("list_capturable_windows"),
+  listRecordings: () => safeInvoke("list_recordings"),
+  clearRecordings: () => safeInvoke("clear_recordings"),
+  setMicGain: (gain) => safeInvoke("set_mic_gain", { gain }),
+  setMicMonitor: (enabled) => safeInvoke("set_mic_monitor", { enabled }),
+  getLogicalCpuCount: () => safeInvoke("get_logical_cpu_count"),
   listMicDevices: () => safeInvoke("list_mic_devices"),
   toggleMicMute: () => safeInvoke("toggle_mic_mute"),
   startPlaygroundStream: ({ deviceName, language }) =>
