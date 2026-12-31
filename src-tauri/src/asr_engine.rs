@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const MIN_MODEL_BYTES: u64 = 1024;
 
@@ -33,6 +34,7 @@ struct CachedModel {
 #[derive(Default)]
 pub struct AsrEngine {
     cached: Option<CachedModel>,
+    last_used: Option<Instant>,
 }
 
 pub fn verify_asr_file(asr_path: &Path) -> Result<(), String> {
@@ -187,6 +189,26 @@ where
 impl AsrEngine {
     pub fn clear_cache(&mut self) {
         self.cached = None;
+        self.last_used = None;
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.cached.is_some()
+    }
+
+    pub fn maybe_unload_idle(&mut self, max_idle: Duration) -> bool {
+        if self.cached.is_none() {
+            return false;
+        }
+        let idle = self
+            .last_used
+            .map(|t| t.elapsed() >= max_idle)
+            .unwrap_or(true);
+        if idle {
+            self.clear_cache();
+            return true;
+        }
+        false
     }
 
     pub fn load_models_arc_with_threads(
@@ -228,6 +250,7 @@ impl AsrEngine {
             });
         }
 
+        self.last_used = Some(Instant::now());
         Ok(Arc::clone(&self.cached.as_ref().unwrap().models))
     }
 
@@ -324,5 +347,12 @@ mod tests {
             },
         ];
         assert_eq!(join_words(&words), "سلام، نوا");
+    }
+
+    #[test]
+    fn maybe_unload_idle_respects_timeout() {
+        let mut engine = AsrEngine::default();
+        assert!(!engine.is_loaded());
+        assert!(!engine.maybe_unload_idle(Duration::from_secs(60)));
     }
 }

@@ -728,10 +728,25 @@ pub fn save_config(
     state: State<'_, AppState>,
     config: AppConfig,
 ) -> Result<AppConfig, String> {
+    let prev_threads = state
+        .config
+        .lock()
+        .map(|c| c.cpu_threads)
+        .unwrap_or(config.cpu_threads);
     let saved = config::save_config(&config).map_err(|err| err.to_string())?;
     let mut guard = state.config.lock().map_err(|err| err.to_string())?;
     *guard = saved.clone();
     drop(guard);
+
+    // Clear cached model when CPU threads change and mic is idle so the new thread count applies immediately.
+    if saved.cpu_threads != prev_threads {
+        let is_recording = state.mic.lock().map(|m| m.is_recording()).unwrap_or(false);
+        if !is_recording {
+            if let Ok(mut engine) = state.asr_engine.lock() {
+                engine.clear_cache();
+            }
+        }
+    }
 
     crate::reregister_shortcuts(&app, &saved.floating_bar);
 
@@ -855,7 +870,7 @@ pub fn set_mic_gain(state: State<'_, AppState>, gain: f32) -> Result<f32, String
 
 #[tauri::command]
 pub fn set_mic_monitor(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
-    if let Ok(mic_guard) = state.mic.lock() {
+    if let Ok(mut mic_guard) = state.mic.lock() {
         mic_guard.set_monitor(enabled);
     }
     let mut cfg = state.config.lock().map_err(|err| err.to_string())?;
@@ -863,6 +878,63 @@ pub fn set_mic_monitor(state: State<'_, AppState>, enabled: bool) -> Result<bool
     let saved = config::save_config(&cfg).map_err(|err| err.to_string())?;
     *cfg = saved;
     Ok(enabled)
+}
+
+#[tauri::command]
+pub fn switch_capture_source(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    capture_source: String,
+    device_name: Option<String>,
+    window_pid: Option<u32>,
+    window_title: Option<String>,
+) -> Result<DictationStateSnapshot, String> {
+    let normalized_source = match capture_source.as_str() {
+        "desktop" | "window" => capture_source,
+        _ => "mic".to_string(),
+    };
+    let (sound_enabled, fallback_lang) = {
+        let mut cfg = state.config.lock().map_err(|err| err.to_string())?;
+        cfg.capture_source = normalized_source.clone();
+        cfg.capture_window_pid = window_pid;
+        cfg.capture_window_title = window_title;
+        let saved = config::save_config(&cfg).map_err(|err| err.to_string())?;
+        let sound = saved.floating_bar.sound_enabled;
+        let lang = saved.selected_language.clone();
+        *cfg = saved.clone();
+        let _ = app.emit_to(FLOATING_WINDOW_LABEL, FLOATING_CONFIG_UPDATED_EVENT, &saved);
+        (sound, lang)
+    };
+
+    let mut mic_guard = state.mic.lock().map_err(|err| err.to_string())?;
+    let was_recording = mic_guard.is_recording();
+    let prev_type_output = mic_guard.is_type_output();
+    let prev_snap = mic_guard.snapshot();
+    mic_guard.set_device_name(device_name.clone());
+
+    if was_recording {
+        mic_guard.stop();
+        drop(mic_guard);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let mut mic_guard = state.mic.lock().map_err(|err| err.to_string())?;
+        let lang = if !prev_snap.language.trim().is_empty() {
+            prev_snap.language
+        } else if !fallback_lang.trim().is_empty() {
+            fallback_lang
+        } else {
+            "fa".to_string()
+        };
+        return mic::start_dictation_loop(
+            app,
+            &mut mic_guard,
+            device_name,
+            lang,
+            sound_enabled,
+            prev_type_output,
+        );
+    }
+
+    Ok(mic_guard.snapshot())
 }
 
 #[tauri::command]

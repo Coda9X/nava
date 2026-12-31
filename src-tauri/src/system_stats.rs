@@ -139,11 +139,59 @@ pub fn start_stats_monitor(app: AppHandle) {
         sys.refresh_processes(ProcessesToUpdate::All, true);
 
         let mut ticker = interval(Duration::from_millis(STATS_INTERVAL_MS));
+        const IDLE_UNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+
         loop {
             ticker.tick().await;
-            if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                if win.is_visible().unwrap_or(false) {
-                    let stats = collect_process_tree_stats(&mut sys, pid, cpu_count);
+            let state = app.state::<crate::AppState>();
+            let is_recording = state
+                .mic
+                .lock()
+                .map(|m| m.is_recording())
+                .unwrap_or(false);
+            let model_loaded = state
+                .asr_engine
+                .lock()
+                .map(|e| e.is_loaded())
+                .unwrap_or(false);
+
+            // Auto-unload TinyASR model after 60s of inactivity (only when mic is off).
+            if !is_recording && model_loaded {
+                if let Ok(mut engine) = state.asr_engine.lock() {
+                    if engine.maybe_unload_idle(IDLE_UNLOAD_TIMEOUT) {
+                        #[cfg(debug_assertions)]
+                        eprintln!("[nava-memory] unloaded idle TinyASR model after 60s");
+                    }
+                }
+            }
+
+            let main_visible = app
+                .get_webview_window(MAIN_WINDOW_LABEL)
+                .map(|w| w.is_visible().unwrap_or(false))
+                .unwrap_or(false);
+
+            let memory_limit_mb = state
+                .config
+                .lock()
+                .map(|c| c.memory_limit_mb as f64)
+                .unwrap_or(512.0);
+
+            if main_visible || (!is_recording && model_loaded) {
+                let stats = collect_process_tree_stats(&mut sys, pid, cpu_count);
+                // Enforce configured RAM target limit by unloading cached model when idle.
+                if !is_recording && stats.ram_mb > memory_limit_mb {
+                    if let Ok(mut engine) = state.asr_engine.lock() {
+                        if engine.is_loaded() {
+                            engine.clear_cache();
+                            #[cfg(debug_assertions)]
+                            eprintln!(
+                                "[nava-memory] unloaded TinyASR model: {:.1} MB > limit {:.0} MB",
+                                stats.ram_mb, memory_limit_mb
+                            );
+                        }
+                    }
+                }
+                if main_visible {
                     let _ = app.emit_to(MAIN_WINDOW_LABEL, SYSTEM_STATS_EVENT, stats);
                 }
             }

@@ -103,7 +103,7 @@ pub struct AppConfig {
     pub use_system_proxy: bool,
     #[serde(default = "default_update_interval")]
     pub update_check_interval: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub save_recordings: bool,
     #[serde(default = "default_mic_gain")]
     pub mic_gain: f32,
@@ -168,7 +168,7 @@ impl Default for AppConfig {
             launch_minimized: false,
             use_system_proxy: true,
             update_check_interval: default_update_interval(),
-            save_recordings: false,
+            save_recordings: true,
             mic_gain: default_mic_gain(),
             mic_monitor_enabled: false,
             cpu_threads: default_cpu_threads(),

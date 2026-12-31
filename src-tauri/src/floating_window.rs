@@ -403,14 +403,18 @@ pub fn set_menu_expanded_bounds(
         let bar_center_y = orig_y + (orig_h as i32) / 2;
         let monitor_mid_y = monitor.y + (monitor.height as i32) / 2;
         let open_down = bar_center_y < monitor_mid_y;
-        let next_h = fh_u + extra_px;
+        let max_allowed_h = (monitor.height as i32 - 16).max(fh_u as i32) as u32;
+        let next_h = (fh_u + extra_px).min(max_allowed_h);
+        let max_y = (monitor.y + monitor.height as i32 - next_h as i32).max(monitor.y);
         let next_y = if open_down {
-            orig_y
+            orig_y.clamp(monitor.y, max_y)
         } else {
-            (orig_y + orig_h as i32 - next_h as i32).max(monitor.y)
+            (orig_y + orig_h as i32 - next_h as i32).clamp(monitor.y, max_y)
         };
+        let max_x = (monitor.x + monitor.width as i32 - fw_u as i32).max(monitor.x);
+        let clamped_x = orig_x.clamp(monitor.x, max_x);
         // Single atomic SetWindowPos call avoids double DWM/WebView2 redraws & flicker.
-        set_window_bounds_atomic(&window, orig_x, next_y, fw_u as i32, next_h as i32);
+        set_window_bounds_atomic(&window, clamped_x, next_y, fw_u as i32, next_h as i32);
         apply_no_activate_style(&window);
         Some(if open_down { "down" } else { "up" }.to_string())
     } else {

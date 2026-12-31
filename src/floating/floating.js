@@ -32,7 +32,8 @@ const modelTriggerFlag = document.getElementById("modelTriggerFlag");
 const modelMenu = document.getElementById("modelMenu");
 
 const MENU_EXTRA_HEIGHT = 200;
-const PREVIEW_EXTRA_HEIGHT = 40;
+const PREVIEW_MIN_EXTRA_HEIGHT = 40;
+const PREVIEW_MAX_EXTRA_HEIGHT = 166;
 
 const state = {
   recording: false,
@@ -44,6 +45,7 @@ const state = {
   dockCollapsed: false,
   menuExpanded: false,
   previewExpanded: false,
+  previewExtraHeight: 0,
   previewTimer: null,
   captureSource: "mic",
   captureWindowPid: null,
@@ -359,13 +361,15 @@ function hideLivePreview() {
   }
   if (state.previewExpanded && !state.menuExpanded) {
     state.previewExpanded = false;
+    state.previewExtraHeight = 0;
     barStage.classList.remove("menu-open-up", "menu-open-down");
     invoke("set_floating_menu_expanded", {
       expanded: false,
-      extraHeight: PREVIEW_EXTRA_HEIGHT,
+      extraHeight: PREVIEW_MIN_EXTRA_HEIGHT,
     }).catch(() => {});
   } else {
     state.previewExpanded = false;
+    state.previewExtraHeight = 0;
   }
 }
 
@@ -383,15 +387,30 @@ function showLivePreviewText(text) {
   }
   livePreviewStrip.classList.remove("is-committed");
   livePreviewStrip.textContent = clean;
+  livePreviewStrip.classList.remove("hidden");
 
-  if (!state.previewExpanded && !state.menuExpanded) {
+  // Measure actual wrapped height inside fixed bar width and grow smoothly within screen bounds.
+  const measured = Math.ceil(livePreviewStrip.scrollHeight || 30);
+  const desiredExtra = Math.min(
+    PREVIEW_MAX_EXTRA_HEIGHT,
+    Math.max(PREVIEW_MIN_EXTRA_HEIGHT, measured + 12)
+  );
+  livePreviewStrip.scrollTop = livePreviewStrip.scrollHeight;
+
+  if (state.menuExpanded) {
+    return;
+  }
+
+  const heightChanged = Math.abs(desiredExtra - state.previewExtraHeight) > 6;
+  if (!state.previewExpanded || heightChanged) {
     const dir = predictExpandDirection();
     barStage.classList.toggle("menu-open-up", dir === "up");
     barStage.classList.toggle("menu-open-down", dir === "down");
     state.previewExpanded = true;
+    state.previewExtraHeight = desiredExtra;
     invoke("set_floating_menu_expanded", {
       expanded: true,
-      extraHeight: PREVIEW_EXTRA_HEIGHT,
+      extraHeight: desiredExtra,
     })
       .then((res) => {
         if (!state.previewExpanded) {
@@ -400,15 +419,8 @@ function showLivePreviewText(text) {
         const finalDir = res === "down" || res === "up" ? res : dir;
         barStage.classList.toggle("menu-open-up", finalDir === "up");
         barStage.classList.toggle("menu-open-down", finalDir === "down");
-        requestAnimationFrame(() => {
-          livePreviewStrip.classList.remove("hidden");
-        });
       })
-      .catch(() => {
-        livePreviewStrip.classList.remove("hidden");
-      });
-  } else {
-    livePreviewStrip.classList.remove("hidden");
+      .catch(() => {});
   }
 }
 
@@ -538,7 +550,18 @@ function renderMicMenu() {
       updateSourceActiveUI();
       renderMicMenu();
       closeAllMenus();
-      persistConfigPatch({ captureSource: "mic", captureWindowPid: null, captureWindowTitle: null });
+      invoke("switch_capture_source", {
+        captureSource: "mic",
+        deviceName: m.name,
+        windowPid: null,
+        windowTitle: null,
+      })
+        .then((snap) => {
+          if (snap) {
+            updateRecordUI(snap.recording);
+          }
+        })
+        .catch(() => {});
     });
     micMenu.appendChild(btn);
   }
@@ -560,7 +583,18 @@ function renderWindowMenu() {
     state.captureWindowTitle = "";
     updateSourceActiveUI();
     closeAllMenus();
-    persistConfigPatch({ captureSource: "desktop", captureWindowPid: null, captureWindowTitle: null });
+    invoke("switch_capture_source", {
+      captureSource: "desktop",
+      deviceName: null,
+      windowPid: null,
+      windowTitle: null,
+    })
+      .then((snap) => {
+        if (snap) {
+          updateRecordUI(snap.recording);
+        }
+      })
+      .catch(() => {});
   });
   windowMenu.appendChild(desktopBtn);
 
@@ -592,11 +626,18 @@ function renderWindowMenu() {
       state.captureWindowTitle = proc || w.title;
       updateSourceActiveUI();
       closeAllMenus();
-      persistConfigPatch({
+      invoke("switch_capture_source", {
         captureSource: "window",
-        captureWindowPid: w.pid,
-        captureWindowTitle: w.title,
-      });
+        deviceName: null,
+        windowPid: w.pid,
+        windowTitle: w.title,
+      })
+        .then((snap) => {
+          if (snap) {
+            updateRecordUI(snap.recording);
+          }
+        })
+        .catch(() => {});
     });
     windowMenu.appendChild(btn);
   }

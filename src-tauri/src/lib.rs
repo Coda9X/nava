@@ -286,6 +286,7 @@ pub fn run() {
             commands::delete_recordings,
             commands::set_mic_gain,
             commands::set_mic_monitor,
+            commands::switch_capture_source,
             commands::get_logical_cpu_count,
             commands::list_mic_devices,
             commands::toggle_mic_mute,

@@ -13,6 +13,7 @@ use crate::AppState;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::SampleFormat;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
@@ -68,10 +69,12 @@ pub struct MicController {
     muted: Arc<AtomicBool>,
     gain_bits: Arc<AtomicU32>,
     monitor_enabled: Arc<AtomicBool>,
+    standalone_monitor_stop: Option<Arc<AtomicBool>>,
     stop_flag: Option<Arc<AtomicBool>>,
     stop_tx: Option<mpsc::Sender<MicMsg>>,
     language: String,
     device_name: Option<String>,
+    type_output: bool,
 }
 
 impl Default for MicController {
@@ -81,10 +84,12 @@ impl Default for MicController {
             muted: Arc::new(AtomicBool::new(false)),
             gain_bits: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             monitor_enabled: Arc::new(AtomicBool::new(false)),
+            standalone_monitor_stop: None,
             stop_flag: None,
             stop_tx: None,
             language: String::new(),
             device_name: None,
+            type_output: false,
         }
     }
 }
@@ -119,8 +124,124 @@ impl MicController {
         self.gain_bits.store(clamped.to_bits(), Ordering::Relaxed);
     }
 
-    pub fn set_monitor(&self, enabled: bool) {
+    pub fn is_type_output(&self) -> bool {
+        self.type_output
+    }
+
+    pub fn set_device_name(&mut self, device_name: Option<String>) {
+        self.device_name = device_name;
+    }
+
+    pub fn set_monitor(&mut self, enabled: bool) {
         self.monitor_enabled.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            self.stop_standalone_monitor();
+        } else if !self.is_recording() && self.standalone_monitor_stop.is_none() {
+            self.start_standalone_monitor();
+        }
+    }
+
+    pub fn stop_standalone_monitor(&mut self) {
+        if let Some(flag) = self.standalone_monitor_stop.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn start_standalone_monitor(&mut self) {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_clone = stop_flag.clone();
+        let monitor_flag = self.monitor_enabled.clone();
+        let gain_bits = self.gain_bits.clone();
+        let device_name = self.device_name.clone();
+        self.standalone_monitor_stop = Some(stop_flag);
+
+        thread::spawn(move || {
+            let Ok(in_dev) = find_input_device(device_name.as_deref()) else {
+                return;
+            };
+            let Ok(in_cfg) = in_dev.default_input_config() else {
+                return;
+            };
+            let in_ch = in_cfg.channels() as usize;
+            let in_fmt = in_cfg.sample_format();
+            let in_stream_cfg: cpal::StreamConfig = in_cfg.into();
+
+            let Some((monitor_tx, _out_stream)) = build_monitor_output_stream(monitor_flag.clone())
+            else {
+                return;
+            };
+
+            let in_stream = match in_fmt {
+                SampleFormat::F32 => {
+                    let mtx = monitor_tx.clone();
+                    let gb = gain_bits.clone();
+                    in_dev.build_input_stream(
+                        &in_stream_cfg,
+                        move |data: &[f32], _| {
+                            let inv = 1.0f32 / in_ch.max(1) as f32;
+                            let gain = f32::from_bits(gb.load(Ordering::Relaxed));
+                            let mut mono = Vec::with_capacity(data.len() / in_ch.max(1));
+                            for frame in data.chunks_exact(in_ch.max(1)) {
+                                let sum: f32 = frame.iter().copied().sum();
+                                mono.push((sum * inv * gain).clamp(-1.0, 1.0));
+                            }
+                            let _ = mtx.send(mono);
+                        },
+                        |_| {},
+                        None,
+                    )
+                }
+                SampleFormat::I16 => {
+                    let mtx = monitor_tx.clone();
+                    let gb = gain_bits.clone();
+                    in_dev.build_input_stream(
+                        &in_stream_cfg,
+                        move |data: &[i16], _| {
+                            let inv = 1.0f32 / (in_ch.max(1) as f32 * 32768.0);
+                            let gain = f32::from_bits(gb.load(Ordering::Relaxed));
+                            let mut mono = Vec::with_capacity(data.len() / in_ch.max(1));
+                            for frame in data.chunks_exact(in_ch.max(1)) {
+                                let sum: f32 = frame.iter().map(|s| *s as f32).sum();
+                                mono.push((sum * inv * gain).clamp(-1.0, 1.0));
+                            }
+                            let _ = mtx.send(mono);
+                        },
+                        |_| {},
+                        None,
+                    )
+                }
+                SampleFormat::U16 => {
+                    let mtx = monitor_tx.clone();
+                    let gb = gain_bits.clone();
+                    in_dev.build_input_stream(
+                        &in_stream_cfg,
+                        move |data: &[u16], _| {
+                            let inv = 1.0f32 / (in_ch.max(1) as f32 * 32768.0);
+                            let gain = f32::from_bits(gb.load(Ordering::Relaxed));
+                            let mut mono = Vec::with_capacity(data.len() / in_ch.max(1));
+                            for frame in data.chunks_exact(in_ch.max(1)) {
+                                let sum: f32 = frame.iter().map(|s| *s as f32 - 32768.0).sum();
+                                mono.push((sum * inv * gain).clamp(-1.0, 1.0));
+                            }
+                            let _ = mtx.send(mono);
+                        },
+                        |_| {},
+                        None,
+                    )
+                }
+                _ => return,
+            };
+
+            let Ok(stream) = in_stream else {
+                return;
+            };
+            if stream.play().is_err() {
+                return;
+            }
+            while !stop_clone.load(Ordering::SeqCst) && monitor_flag.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(60));
+            }
+        });
     }
 
     pub fn stop(&mut self) {
@@ -180,6 +301,124 @@ fn compute_rms(samples: &[f32]) -> f32 {
     }
     let sum_sq: f32 = samples.iter().map(|s| s * s).sum();
     (sum_sq / samples.len() as f32).sqrt().min(1.0)
+}
+
+fn build_monitor_output_stream(
+    monitor_flag: Arc<AtomicBool>,
+) -> Option<(mpsc::Sender<Vec<f32>>, cpal::Stream)> {
+    let (mtx, mrx) = mpsc::channel::<Vec<f32>>();
+    let out_host = cpal::default_host();
+    let out_dev = out_host.default_output_device()?;
+    let out_cfg = out_dev.default_output_config().ok()?;
+    let out_ch = out_cfg.channels().max(1) as usize;
+    let out_fmt = out_cfg.sample_format();
+    let cfg: cpal::StreamConfig = out_cfg.into();
+    let max_keep = 8192usize;
+
+    let stream = match out_fmt {
+        SampleFormat::F32 => {
+            let mut ring: VecDeque<f32> = VecDeque::with_capacity(max_keep);
+            out_dev
+                .build_output_stream(
+                    &cfg,
+                    move |data: &mut [f32], _| {
+                        while let Ok(chunk) = mrx.try_recv() {
+                            if monitor_flag.load(Ordering::Relaxed) {
+                                ring.extend(chunk);
+                            }
+                        }
+                        if ring.len() > max_keep {
+                            let drop_n = ring.len() - max_keep;
+                            ring.drain(..drop_n);
+                        }
+                        for frame in data.chunks_mut(out_ch) {
+                            let sample = if monitor_flag.load(Ordering::Relaxed) {
+                                ring.pop_front().unwrap_or(0.0)
+                            } else {
+                                ring.clear();
+                                0.0
+                            };
+                            for out in frame.iter_mut() {
+                                *out = sample;
+                            }
+                        }
+                    },
+                    |_| {},
+                    None,
+                )
+                .ok()?
+        }
+        SampleFormat::I16 => {
+            let mut ring: VecDeque<f32> = VecDeque::with_capacity(max_keep);
+            out_dev
+                .build_output_stream(
+                    &cfg,
+                    move |data: &mut [i16], _| {
+                        while let Ok(chunk) = mrx.try_recv() {
+                            if monitor_flag.load(Ordering::Relaxed) {
+                                ring.extend(chunk);
+                            }
+                        }
+                        if ring.len() > max_keep {
+                            let drop_n = ring.len() - max_keep;
+                            ring.drain(..drop_n);
+                        }
+                        for frame in data.chunks_mut(out_ch) {
+                            let sample = if monitor_flag.load(Ordering::Relaxed) {
+                                (ring.pop_front().unwrap_or(0.0).clamp(-1.0, 1.0) * i16::MAX as f32)
+                                    as i16
+                            } else {
+                                ring.clear();
+                                0
+                            };
+                            for out in frame.iter_mut() {
+                                *out = sample;
+                            }
+                        }
+                    },
+                    |_| {},
+                    None,
+                )
+                .ok()?
+        }
+        SampleFormat::U16 => {
+            let mut ring: VecDeque<f32> = VecDeque::with_capacity(max_keep);
+            out_dev
+                .build_output_stream(
+                    &cfg,
+                    move |data: &mut [u16], _| {
+                        while let Ok(chunk) = mrx.try_recv() {
+                            if monitor_flag.load(Ordering::Relaxed) {
+                                ring.extend(chunk);
+                            }
+                        }
+                        if ring.len() > max_keep {
+                            let drop_n = ring.len() - max_keep;
+                            ring.drain(..drop_n);
+                        }
+                        for frame in data.chunks_mut(out_ch) {
+                            let sample = if monitor_flag.load(Ordering::Relaxed) {
+                                ((ring.pop_front().unwrap_or(0.0).clamp(-1.0, 1.0) * 32767.0)
+                                    + 32768.0) as u16
+                            } else {
+                                ring.clear();
+                                32768
+                            };
+                            for out in frame.iter_mut() {
+                                *out = sample;
+                            }
+                        }
+                    },
+                    |_| {},
+                    None,
+                )
+                .ok()?
+        }
+        _ => return None,
+    };
+
+    stream.play().ok()?;
+    Some((mtx, stream))
 }
 
 fn push_mono_chunk(
@@ -426,8 +665,10 @@ pub fn start_dictation_loop(
         })
         .unwrap_or_else(|| ("mic".to_string(), 1.0, false, false, 2));
 
+    controller.stop_standalone_monitor();
     controller.set_gain(mic_gain);
     controller.set_monitor(monitor_enabled);
+    controller.type_output = type_output;
 
     let models_dir = config::models_dir();
     let asr_path = resolve_model_for_language(&models_dir, &language)
@@ -717,56 +958,13 @@ pub fn start_dictation_loop(
         } else {
             None
         };
-        let mut monitor_tx: Option<mpsc::Sender<Vec<f32>>> = None;
-        let _monitor_stream = if is_mic_source && monitor_flag.load(Ordering::Relaxed) {
-            let (mtx, mrx) = mpsc::channel::<Vec<f32>>();
-            let out_host = cpal::default_host();
-            let stream_opt = out_host.default_output_device().and_then(|out_dev| {
-                let out_cfg = out_dev.default_output_config().ok()?;
-                let out_ch = out_cfg.channels() as usize;
-                let cfg: cpal::StreamConfig = out_cfg.into();
-                let mut local_buf: Vec<f32> = Vec::new();
-                let m_enabled = monitor_flag.clone();
-                let s = out_dev
-                    .build_output_stream(
-                        &cfg,
-                        move |data: &mut [f32], _| {
-                            while let Ok(chunk) = mrx.try_recv() {
-                                if m_enabled.load(Ordering::Relaxed) {
-                                    local_buf.extend_from_slice(&chunk);
-                                }
-                            }
-                            let max_keep = 8192;
-                            if local_buf.len() > max_keep {
-                                let drop_n = local_buf.len() - max_keep;
-                                local_buf.drain(..drop_n);
-                            }
-                            for frame in data.chunks_mut(out_ch.max(1)) {
-                                let sample = if m_enabled.load(Ordering::Relaxed)
-                                    && !local_buf.is_empty()
-                                {
-                                    local_buf.remove(0)
-                                } else {
-                                    0.0
-                                };
-                                for out in frame.iter_mut() {
-                                    *out = sample;
-                                }
-                            }
-                        },
-                        |_| {},
-                        None,
-                    )
-                    .ok()?;
-                let _ = s.play();
-                Some(s)
-            });
-            if stream_opt.is_some() {
-                monitor_tx = Some(mtx);
+        let (monitor_tx, _monitor_stream) = if is_mic_source {
+            match build_monitor_output_stream(monitor_flag.clone()) {
+                Some((mtx, s)) => (Some(mtx), Some(s)),
+                None => (None, None),
             }
-            stream_opt
         } else {
-            None
+            (None, None)
         };
         let push_frame_samples: usize = 1280;
 
