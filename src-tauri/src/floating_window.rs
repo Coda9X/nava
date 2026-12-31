@@ -387,7 +387,7 @@ pub fn set_menu_expanded_bounds(
     let monitors = collect_monitors(app);
     let monitor = find_monitor_for_point(pos.x, pos.y, &monitors)?;
     let scale_factor = window.scale_factor().unwrap_or(1.0);
-    let extra_px = ((extra_height.clamp(120, 320) as f64) * scale_factor).round() as u32;
+    let extra_px = ((extra_height.clamp(32, 320) as f64) * scale_factor).round() as u32;
 
     if expanded {
         if let Ok(mut guard) = PRE_EXPAND_BOUNDS.lock() {

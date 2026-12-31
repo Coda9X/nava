@@ -25,6 +25,7 @@ pub const DICTATION_ALERT_EVENT: &str = "dictation-alert";
 pub const PLAYGROUND_PARTIAL_EVENT: &str = "playground-partial";
 pub const PLAYGROUND_TRANSCRIPT_EVENT: &str = "playground-transcript";
 pub const PLAYGROUND_SESSION_AUDIO_EVENT: &str = "playground-session-audio";
+pub const FLOATING_COMMIT_FLASH_EVENT: &str = "floating-commit-flash";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -216,6 +217,75 @@ fn convert_words(words: Vec<tinyasr::Word>) -> Vec<WordTimestamp> {
         .collect()
 }
 
+fn emit_typed_delta(
+    app: &AppHandle,
+    words: &[tinyasr::Word],
+    typed_open_words: &mut usize,
+    type_tx: Option<&mpsc::Sender<String>>,
+    total_words: &mut u64,
+    last_target: &mut String,
+) {
+    if words.len() <= *typed_open_words {
+        return;
+    }
+    let slice = &words[*typed_open_words..];
+    let word_count = slice.len() as u64;
+    let mut text = String::new();
+    for w in slice {
+        if w.text.is_empty() {
+            continue;
+        }
+        if !text.is_empty() && !w.join {
+            text.push(' ');
+        }
+        text.push_str(&w.text);
+    }
+    if text.trim().is_empty() {
+        *typed_open_words = words.len();
+        return;
+    }
+    *typed_open_words = words.len();
+    #[cfg(debug_assertions)]
+    eprintln!(
+        "[nava-dictation] type delta: words={word_count} chars={} offset={}",
+        text.chars().count(),
+        *typed_open_words
+    );
+    if let Some(tx) = type_tx {
+        let _ = tx.send(text);
+        *total_words = total_words.saturating_add(word_count);
+    } else {
+        let state = app.state::<AppState>();
+        let locked = state.typer.lock().ok().and_then(|t| t.locked());
+        match typer::insert_unicode_text(&text, locked) {
+            Ok(InsertOutcome::Inserted { target_title }) => {
+                *total_words = total_words.saturating_add(word_count);
+                if !target_title.is_empty() {
+                    *last_target = target_title;
+                }
+            }
+            Ok(InsertOutcome::LockedWindowClosed) => {
+                if let Ok(mut t) = state.typer.lock() {
+                    t.unlock();
+                }
+                let _ = app.emit(
+                    DICTATION_ALERT_EVENT,
+                    "پنجره قفل‌شده بسته شده است؛ قفل لغو شد.",
+                );
+            }
+            Ok(InsertOutcome::NoTargetWindow) => {
+                let _ = app.emit(
+                    DICTATION_ALERT_EVENT,
+                    "پنجره فعالی برای تایپ یافت نشد.",
+                );
+            }
+            Err(err) => {
+                let _ = app.emit(DICTATION_ALERT_EVENT, err);
+            }
+        }
+    }
+}
+
 fn handle_session_events(
     app: &AppHandle,
     events: Vec<tinyasr::Event>,
@@ -228,9 +298,6 @@ fn handle_session_events(
     for event in events {
         match event {
             tinyasr::Event::Partial { open, tail } => {
-                if type_output {
-                    continue;
-                }
                 let open_words = convert_words(open);
                 let tail_words = convert_words(tail);
                 let open_text = join_words(&open_words);
@@ -241,18 +308,24 @@ fn handle_session_events(
                     .copied()
                     .collect::<Vec<_>>()
                     .join(" ");
-                let _ = app.emit(
-                    PLAYGROUND_PARTIAL_EVENT,
-                    PartialTranscriptPayload {
-                        text,
-                        open: open_text,
-                        tail: tail_text,
-                    },
-                );
+                let payload = PartialTranscriptPayload {
+                    text,
+                    open: open_text,
+                    tail: tail_text,
+                };
+                if type_output {
+                    // Show live preview on Nava Bar without typing unfinalized text.
+                    let _ = app.emit_to(
+                        crate::floating_window::FLOATING_WINDOW_LABEL,
+                        PLAYGROUND_PARTIAL_EVENT,
+                        payload,
+                    );
+                } else {
+                    let _ = app.emit(PLAYGROUND_PARTIAL_EVENT, payload);
+                }
             }
             tinyasr::Event::Commit(committed) => {
                 if type_output {
-                    // Nava Bar dictation: skip word-level timestamps & transcript IPC events.
                     let word_count = committed.len() as u64;
                     let mut text = String::new();
                     for w in committed {
@@ -267,44 +340,28 @@ fn handle_session_events(
                     if text.trim().is_empty() {
                         continue;
                     }
-                    #[cfg(debug_assertions)]
-                    eprintln!(
-                        "[nava-dictation] commit (type_output=true): words={word_count} chars={}",
-                        text.chars().count()
+                    let _ = app.emit_to(
+                        crate::floating_window::FLOATING_WINDOW_LABEL,
+                        FLOATING_COMMIT_FLASH_EVENT,
+                        &text,
                     );
-                    if let Some(tx) = type_tx {
-                        let _ = tx.send(text);
-                        *total_words = total_words.saturating_add(word_count);
-                    } else {
-                        let state = app.state::<AppState>();
-                        let locked = state.typer.lock().ok().and_then(|t| t.locked());
-                        match typer::insert_unicode_text(&text, locked) {
-                            Ok(InsertOutcome::Inserted { target_title }) => {
-                                *total_words = total_words.saturating_add(word_count);
-                                if !target_title.is_empty() {
-                                    *last_target = target_title;
-                                }
-                            }
-                            Ok(InsertOutcome::LockedWindowClosed) => {
-                                if let Ok(mut t) = state.typer.lock() {
-                                    t.unlock();
-                                }
-                                let _ = app.emit(
-                                    DICTATION_ALERT_EVENT,
-                                    "پنجره قفل‌شده بسته شده است؛ قفل لغو شد.",
-                                );
-                            }
-                            Ok(InsertOutcome::NoTargetWindow) => {
-                                let _ = app.emit(
-                                    DICTATION_ALERT_EVENT,
-                                    "پنجره فعالی برای تایپ یافت نشد.",
-                                );
-                            }
-                            Err(err) => {
-                                let _ = app.emit(DICTATION_ALERT_EVENT, err);
-                            }
-                        }
-                    }
+                    let mut dummy_offset = 0usize;
+                    let dummy_words = vec![tinyasr::Word {
+                        text,
+                        start: 0.0,
+                        end: 0.0,
+                        join: true,
+                    }];
+                    let mut count_sink = 0u64;
+                    emit_typed_delta(
+                        app,
+                        &dummy_words,
+                        &mut dummy_offset,
+                        type_tx,
+                        &mut count_sink,
+                        last_target,
+                    );
+                    *total_words = total_words.saturating_add(word_count);
                     continue;
                 }
 
@@ -596,13 +653,15 @@ pub fn start_dictation_loop(
 
         let lang_norm = language.trim().to_lowercase();
         let langs = [lang_norm.as_str()];
-        // Use fast greedy decode (beam=1) for real-time Nava Bar typing so phrases land faster.
-        let session_opts = tinyasr::Options {
-            beam: if type_output { 1 } else { 2 },
-            low_cpu: false,
-            ..Default::default()
-        };
-        let mut session = tinyasr::Session::new(&models, &langs, session_opts);
+        let mut session = tinyasr::Session::new(
+            &models,
+            &langs,
+            tinyasr::Options {
+                beam: 1,
+                low_cpu: false,
+                ..Default::default()
+            },
+        );
 
         // Decouple Win32 SendInput typing from the audio/ASR thread so audio never stalls.
         let type_tx: Option<mpsc::Sender<String>> = if type_output {
@@ -709,7 +768,7 @@ pub fn start_dictation_loop(
         } else {
             None
         };
-        let push_frame_samples: usize = if type_output { 640 } else { 1280 };
+        let push_frame_samples: usize = 1280;
 
         while !stop_clone.load(Ordering::SeqCst) {
             match rx.recv() {

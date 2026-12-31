@@ -368,3 +368,42 @@ body,
 .nava-tooltip.show {
   opacity: 1;
 }
+
+/* Minimal live Partial preview strip above (or below) Nava Bar */
+.live-preview-strip {
+  position: fixed;
+  left: 50%;
+  bottom: calc(50px * var(--bar-scale) + 6px);
+  transform: translateX(-50%);
+  max-width: calc(100% - 8px);
+  min-width: 60px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-style: italic;
+  line-height: 28px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  z-index: 900;
+  opacity: 0.96;
+  transition: opacity 0.2s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.bar-stage.menu-open-down .live-preview-strip {
+  bottom: auto;
+  top: calc(50px * var(--bar-scale) + 6px);
+}
+
+.live-preview-strip.is-committed {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-style: normal;
+  opacity: 0;
+}

@@ -14,6 +14,7 @@ async function invoke(cmd, args = {}) {
 
 const appRoot = document.getElementById("app");
 const barStage = document.getElementById("barStage");
+const livePreviewStrip = document.getElementById("livePreviewStrip");
 const dockHandle = document.getElementById("dockHandle");
 const barEl = document.getElementById("floatingBar");
 const barAlert = document.getElementById("barAlert");
@@ -31,6 +32,7 @@ const modelTriggerFlag = document.getElementById("modelTriggerFlag");
 const modelMenu = document.getElementById("modelMenu");
 
 const MENU_EXTRA_HEIGHT = 200;
+const PREVIEW_EXTRA_HEIGHT = 40;
 
 const state = {
   recording: false,
@@ -41,6 +43,8 @@ const state = {
   dockEdge: null,
   dockCollapsed: false,
   menuExpanded: false,
+  previewExpanded: false,
+  previewTimer: null,
   captureSource: "mic",
   captureWindowPid: null,
   captureWindowTitle: "",
@@ -343,6 +347,96 @@ function applyBarAppearance(config) {
   }
 }
 
+function hideLivePreview() {
+  if (state.previewTimer) {
+    clearTimeout(state.previewTimer);
+    state.previewTimer = null;
+  }
+  if (livePreviewStrip) {
+    livePreviewStrip.classList.add("hidden");
+    livePreviewStrip.classList.remove("is-committed");
+    livePreviewStrip.textContent = "";
+  }
+  if (state.previewExpanded && !state.menuExpanded) {
+    state.previewExpanded = false;
+    barStage.classList.remove("menu-open-up", "menu-open-down");
+    invoke("set_floating_menu_expanded", {
+      expanded: false,
+      extraHeight: PREVIEW_EXTRA_HEIGHT,
+    }).catch(() => {});
+  } else {
+    state.previewExpanded = false;
+  }
+}
+
+function showLivePreviewText(text) {
+  if (!livePreviewStrip || !state.recording || hasOpenMenu()) {
+    return;
+  }
+  const clean = (text || "").trim();
+  if (!clean) {
+    return;
+  }
+  if (state.previewTimer) {
+    clearTimeout(state.previewTimer);
+    state.previewTimer = null;
+  }
+  livePreviewStrip.classList.remove("is-committed");
+  livePreviewStrip.textContent = clean;
+
+  if (!state.previewExpanded && !state.menuExpanded) {
+    const dir = predictExpandDirection();
+    barStage.classList.toggle("menu-open-up", dir === "up");
+    barStage.classList.toggle("menu-open-down", dir === "down");
+    state.previewExpanded = true;
+    invoke("set_floating_menu_expanded", {
+      expanded: true,
+      extraHeight: PREVIEW_EXTRA_HEIGHT,
+    })
+      .then((res) => {
+        if (!state.previewExpanded) {
+          return;
+        }
+        const finalDir = res === "down" || res === "up" ? res : dir;
+        barStage.classList.toggle("menu-open-up", finalDir === "up");
+        barStage.classList.toggle("menu-open-down", finalDir === "down");
+        requestAnimationFrame(() => {
+          livePreviewStrip.classList.remove("hidden");
+        });
+      })
+      .catch(() => {
+        livePreviewStrip.classList.remove("hidden");
+      });
+  } else {
+    livePreviewStrip.classList.remove("hidden");
+  }
+}
+
+function flashCommittedPreview(text) {
+  if (!livePreviewStrip || hasOpenMenu()) {
+    return;
+  }
+  const clean = (text || "").trim();
+  if (clean) {
+    livePreviewStrip.textContent = clean;
+    livePreviewStrip.classList.remove("hidden");
+  }
+  livePreviewStrip.classList.add("is-committed");
+  if (state.previewTimer) {
+    clearTimeout(state.previewTimer);
+  }
+  state.previewTimer = setTimeout(() => {
+    state.previewTimer = null;
+    if (!state.recording) {
+      hideLivePreview();
+    } else {
+      livePreviewStrip.classList.remove("is-committed");
+      livePreviewStrip.textContent = "";
+      livePreviewStrip.classList.add("hidden");
+    }
+  }, 240);
+}
+
 function updateRecordUI(recording) {
   state.recording = Boolean(recording);
   btnRecord.classList.toggle("recording", state.recording);
@@ -350,9 +444,12 @@ function updateRecordUI(recording) {
     "data-tooltip",
     state.recording ? "توقف دیکته" : "شروع دیکته"
   );
-  if (!state.recording && pulseRing) {
-    pulseRing.style.opacity = "0";
-    pulseRing.style.transform = "scale(0.9)";
+  if (!state.recording) {
+    hideLivePreview();
+    if (pulseRing) {
+      pulseRing.style.opacity = "0";
+      pulseRing.style.transform = "scale(0.9)";
+    }
   }
 }
 
@@ -760,6 +857,18 @@ async function bootstrap() {
 
     await eventApi.listen("models-updated", () => {
       loadModels();
+    });
+
+    await eventApi.listen("playground-partial", (event) => {
+      const payload = event.payload;
+      if (state.recording && payload && payload.text) {
+        showLivePreviewText(payload.text);
+      }
+    });
+
+    await eventApi.listen("floating-commit-flash", (event) => {
+      const text = typeof event.payload === "string" ? event.payload : "";
+      flashCommittedPreview(text);
     });
   }
 
