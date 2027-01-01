@@ -373,39 +373,45 @@ body,
 .live-preview-strip {
   position: fixed;
   left: 50%;
-  bottom: calc(50px * var(--bar-scale) + 6px);
+  bottom: calc(50px * var(--bar-scale) + 8px);
   transform: translateX(-50%);
   width: calc(100% - 12px);
   max-width: calc(100% - 12px);
-  min-height: 30px;
-  max-height: 150px;
-  padding: 6px 12px;
+  min-height: 32px;
+  max-height: 144px;
+  padding: 7px 13px;
   border-radius: 14px;
   background: var(--bg-card);
   border: 1px solid var(--border-strong);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
   color: var(--text-secondary);
   font-size: 12px;
-  font-style: italic;
-  line-height: 1.65;
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1.7;
+  text-align: start;
   white-space: normal;
   word-break: break-word;
   overflow-wrap: anywhere;
   overflow-y: auto;
+  scrollbar-width: none;
   pointer-events: none;
   z-index: 900;
-  opacity: 0.96;
-  transition: opacity 0.2s ease, border-color 0.16s ease, color 0.16s ease;
+  opacity: 0.97;
+  transition: opacity 0.18s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.live-preview-strip::-webkit-scrollbar {
+  display: none;
 }
 
 .bar-stage.menu-open-down .live-preview-strip {
   bottom: auto;
-  top: calc(50px * var(--bar-scale) + 6px);
+  top: calc(50px * var(--bar-scale) + 8px);
 }
 
 .live-preview-strip.is-committed {
   border-color: var(--accent);
   color: var(--accent);
-  font-style: normal;
   opacity: 0;
 }

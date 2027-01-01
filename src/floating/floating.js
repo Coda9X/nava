@@ -32,8 +32,7 @@ const modelTriggerFlag = document.getElementById("modelTriggerFlag");
 const modelMenu = document.getElementById("modelMenu");
 
 const MENU_EXTRA_HEIGHT = 200;
-const PREVIEW_MIN_EXTRA_HEIGHT = 40;
-const PREVIEW_MAX_EXTRA_HEIGHT = 166;
+const PREVIEW_CANVAS_EXTRA_HEIGHT = 166;
 
 const state = {
   recording: false,
@@ -45,7 +44,7 @@ const state = {
   dockCollapsed: false,
   menuExpanded: false,
   previewExpanded: false,
-  previewExtraHeight: 0,
+  previewDirection: null,
   previewTimer: null,
   captureSource: "mic",
   captureWindowPid: null,
@@ -118,6 +117,8 @@ async function restoreWindowHeight() {
     return;
   }
   state.menuExpanded = false;
+  state.previewExpanded = false;
+  state.previewDirection = null;
   barStage.classList.remove("menu-open-up", "menu-open-down");
   try {
     await invoke("set_floating_menu_expanded", {
@@ -361,15 +362,15 @@ function hideLivePreview() {
   }
   if (state.previewExpanded && !state.menuExpanded) {
     state.previewExpanded = false;
-    state.previewExtraHeight = 0;
+    state.previewDirection = null;
     barStage.classList.remove("menu-open-up", "menu-open-down");
     invoke("set_floating_menu_expanded", {
       expanded: false,
-      extraHeight: PREVIEW_MIN_EXTRA_HEIGHT,
+      extraHeight: PREVIEW_CANVAS_EXTRA_HEIGHT,
     }).catch(() => {});
   } else {
     state.previewExpanded = false;
-    state.previewExtraHeight = 0;
+    state.previewDirection = null;
   }
 }
 
@@ -385,43 +386,50 @@ function showLivePreviewText(text) {
     clearTimeout(state.previewTimer);
     state.previewTimer = null;
   }
-  livePreviewStrip.classList.remove("is-committed");
-  livePreviewStrip.textContent = clean;
-  livePreviewStrip.classList.remove("hidden");
 
-  // Measure actual wrapped height inside fixed bar width and grow smoothly within screen bounds.
-  const measured = Math.ceil(livePreviewStrip.scrollHeight || 30);
-  const desiredExtra = Math.min(
-    PREVIEW_MAX_EXTRA_HEIGHT,
-    Math.max(PREVIEW_MIN_EXTRA_HEIGHT, measured + 12)
-  );
-  livePreviewStrip.scrollTop = livePreviewStrip.scrollHeight;
-
-  if (state.menuExpanded) {
-    return;
-  }
-
-  const heightChanged = Math.abs(desiredExtra - state.previewExtraHeight) > 6;
-  if (!state.previewExpanded || heightChanged) {
+  // Expand the transparent window canvas ONCE per recording session to avoid
+  // per-line SetWindowPos jitter/flicker when text wraps to line 2, 3, etc.
+  if (!state.previewExpanded && !state.menuExpanded) {
     const dir = predictExpandDirection();
+    state.previewDirection = dir;
+    state.previewExpanded = true;
     barStage.classList.toggle("menu-open-up", dir === "up");
     barStage.classList.toggle("menu-open-down", dir === "down");
-    state.previewExpanded = true;
-    state.previewExtraHeight = desiredExtra;
+    livePreviewStrip.classList.remove("is-committed");
+    livePreviewStrip.textContent = clean;
     invoke("set_floating_menu_expanded", {
       expanded: true,
-      extraHeight: desiredExtra,
+      extraHeight: PREVIEW_CANVAS_EXTRA_HEIGHT,
     })
       .then((res) => {
         if (!state.previewExpanded) {
           return;
         }
         const finalDir = res === "down" || res === "up" ? res : dir;
+        state.previewDirection = finalDir;
         barStage.classList.toggle("menu-open-up", finalDir === "up");
         barStage.classList.toggle("menu-open-down", finalDir === "down");
+        requestAnimationFrame(() => {
+          livePreviewStrip.classList.remove("hidden");
+          livePreviewStrip.scrollTop = livePreviewStrip.scrollHeight;
+        });
       })
-      .catch(() => {});
+      .catch(() => {
+        livePreviewStrip.classList.remove("hidden");
+      });
+    return;
   }
+
+  if (state.menuExpanded) {
+    return;
+  }
+
+  livePreviewStrip.classList.remove("is-committed");
+  if (livePreviewStrip.textContent !== clean) {
+    livePreviewStrip.textContent = clean;
+  }
+  livePreviewStrip.classList.remove("hidden");
+  livePreviewStrip.scrollTop = livePreviewStrip.scrollHeight;
 }
 
 function flashCommittedPreview(text) {
