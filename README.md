@@ -4,7 +4,7 @@
 
 Nava is a lightweight, offline speech-to-text app for Windows built with Tauri v2 and Rust. It uses TinyASR and Silero VAD to run live dictation and audio file transcription locally—no cloud, no account, and no internet needed after downloading a model.
 
-> Early release (`v0.1.1`). Text-to-Speech (TTS) and voice cloning are planned for future updates.
+> Early release. Text-to-Speech (TTS) and voice cloning are planned for future updates.
 
 ## Features
 - **Offline speech recognition:** Runs TinyASR with Silero VAD on your CPU with configurable thread count and model caching.
@@ -57,7 +57,7 @@ Thanks to **Dmytro Karaush (`dkaraush`)** and **Telegram Messenger** for creatin
 - GitHub: [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr)
 - Hugging Face: [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)
 
-TinyASR is licensed under **Apache-2.0**. `silero_vad.onnx` is downloaded at runtime from the upstream repository and isn't bundled here.
+TinyASR is licensed under **AGPL-3.0**. `silero_vad.onnx` is downloaded at runtime from the upstream repository and isn't bundled here.
 
 ## License & Docs
 - **License:** [GNU AGPL-3.0](LICENSE) (`AGPL-3.0-only`)
