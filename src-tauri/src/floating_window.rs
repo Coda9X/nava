@@ -175,6 +175,7 @@ pub fn create_floating_window(app: &AppHandle, cfg: &FloatingBarConfig) -> tauri
     .focused(false)
     .visible(false)
     .devtools(!hardened)
+    .additional_browser_args("--renderer-process-limit=1 --js-flags=--max-old-space-size=48 --disable-gpu-shader-disk-cache --disable-extensions --disable-features=TranslateUI,AutofillServerCommunication,MediaRouter")
     .inner_size(width, height)
     .position(x as f64, y as f64)
     .build()?;

@@ -162,11 +162,13 @@ impl MicController {
             let Ok(in_cfg) = in_dev.default_input_config() else {
                 return;
             };
+            let in_rate = in_cfg.sample_rate().0;
             let in_ch = in_cfg.channels() as usize;
             let in_fmt = in_cfg.sample_format();
             let in_stream_cfg: cpal::StreamConfig = in_cfg.into();
 
-            let Some((monitor_tx, _out_stream)) = build_monitor_output_stream(monitor_flag.clone())
+            let Some((monitor_tx, _out_stream)) =
+                build_monitor_output_stream(monitor_flag.clone(), in_rate)
             else {
                 return;
             };
@@ -303,13 +305,33 @@ fn compute_rms(samples: &[f32]) -> f32 {
     (sum_sq / samples.len() as f32).sqrt().min(1.0)
 }
 
+fn resample_linear(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
+    if input.is_empty() || from_rate == 0 || to_rate == 0 || from_rate == to_rate {
+        return input.to_vec();
+    }
+    let ratio = from_rate as f64 / to_rate as f64;
+    let out_len = ((input.len() as f64) / ratio).round().max(1.0) as usize;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let src_pos = (i as f64) * ratio;
+        let idx = src_pos as usize;
+        let frac = (src_pos - idx as f64) as f32;
+        let a = input.get(idx).copied().unwrap_or(0.0);
+        let b = input.get(idx + 1).copied().unwrap_or(a);
+        out.push(a + (b - a) * frac);
+    }
+    out
+}
+
 fn build_monitor_output_stream(
     monitor_flag: Arc<AtomicBool>,
+    in_sample_rate: u32,
 ) -> Option<(mpsc::Sender<Vec<f32>>, cpal::Stream)> {
     let (mtx, mrx) = mpsc::channel::<Vec<f32>>();
     let out_host = cpal::default_host();
     let out_dev = out_host.default_output_device()?;
     let out_cfg = out_dev.default_output_config().ok()?;
+    let out_rate = out_cfg.sample_rate().0;
     let out_ch = out_cfg.channels().max(1) as usize;
     let out_fmt = out_cfg.sample_format();
     let cfg: cpal::StreamConfig = out_cfg.into();
@@ -324,7 +346,8 @@ fn build_monitor_output_stream(
                     move |data: &mut [f32], _| {
                         while let Ok(chunk) = mrx.try_recv() {
                             if monitor_flag.load(Ordering::Relaxed) {
-                                ring.extend(chunk);
+                                let resampled = resample_linear(&chunk, in_sample_rate, out_rate);
+                                ring.extend(resampled);
                             }
                         }
                         if ring.len() > max_keep {
@@ -356,7 +379,8 @@ fn build_monitor_output_stream(
                     move |data: &mut [i16], _| {
                         while let Ok(chunk) = mrx.try_recv() {
                             if monitor_flag.load(Ordering::Relaxed) {
-                                ring.extend(chunk);
+                                let resampled = resample_linear(&chunk, in_sample_rate, out_rate);
+                                ring.extend(resampled);
                             }
                         }
                         if ring.len() > max_keep {
@@ -389,7 +413,8 @@ fn build_monitor_output_stream(
                     move |data: &mut [u16], _| {
                         while let Ok(chunk) = mrx.try_recv() {
                             if monitor_flag.load(Ordering::Relaxed) {
-                                ring.extend(chunk);
+                                let resampled = resample_linear(&chunk, in_sample_rate, out_rate);
+                                ring.extend(resampled);
                             }
                         }
                         if ring.len() > max_keep {
@@ -947,19 +972,16 @@ pub fn start_dictation_loop(
         let mut samples_16k_buf: Vec<f32> = Vec::with_capacity(4096);
         let mut total_words = 0u64;
         let mut last_target = String::new();
-        // Always save Nava Bar recordings (type_output == true) to the Library folder.
-        let mut recorder = if type_output || save_recordings {
-            WavRecorder::create_in_dir(&config::recordings_dir(), &lang_norm).ok()
-        } else {
-            None
-        };
+        // Always stream-record every microphone session directly to the Library folder via 64 KB BufWriter.
+        let _ = save_recordings;
+        let mut recorder = WavRecorder::create_in_dir(&config::recordings_dir(), &lang_norm).ok();
         let mut session_recorder = if !type_output {
             WavRecorder::create_session_wav(&config::sessions_dir()).ok()
         } else {
             None
         };
         let (monitor_tx, _monitor_stream) = if is_mic_source {
-            match build_monitor_output_stream(monitor_flag.clone()) {
+            match build_monitor_output_stream(monitor_flag.clone(), sample_rate) {
                 Some((mtx, s)) => (Some(mtx), Some(s)),
                 None => (None, None),
             }

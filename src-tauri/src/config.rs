@@ -201,7 +201,7 @@ impl AppConfig {
         self.mic_gain = (self.mic_gain.clamp(0.5, 3.0) * 100.0).round() / 100.0;
         let max_threads = logical_cpu_count().max(1);
         self.cpu_threads = self.cpu_threads.clamp(1, max_threads);
-        self.memory_limit_mb = self.memory_limit_mb.clamp(128, 4096);
+        self.memory_limit_mb = self.memory_limit_mb.clamp(64, 4096);
         if self.capture_source != "mic"
             && self.capture_source != "desktop"
             && self.capture_source != "window"
@@ -398,7 +398,7 @@ mod tests {
         assert_eq!(cfg.update_check_interval, "daily");
         assert_eq!(cfg.mic_gain, 3.0);
         assert_eq!(cfg.cpu_threads, 1);
-        assert_eq!(cfg.memory_limit_mb, 128);
+        assert_eq!(cfg.memory_limit_mb, 64);
         assert_eq!(cfg.capture_source, "mic");
     }
 

@@ -22,7 +22,7 @@ export function renderPerformanceSettingsTab(
           <div class="page-subtitle">پاکسازی کش مدل در حالت بیکار هنگام نزدیک شدن به سقف</div>
         </div>
         <div class="numeric-setting">
-          <input class="text-input ltr numeric-input" id="settingsMemoryLimit" type="number" min="128" max="4096" step="64" value="${cfg.memoryLimitMb || 512}">
+          <input class="text-input ltr numeric-input" id="settingsMemoryLimit" type="number" min="64" max="4096" step="32" value="${cfg.memoryLimitMb || 512}">
           <span class="numeric-unit">MB</span>
         </div>
       </div>

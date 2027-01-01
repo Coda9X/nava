@@ -1,11 +1,14 @@
 use crate::audio_decoder::TARGET_SAMPLE_RATE;
 use std::fs::{self, File};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+const WAV_BUF_BYTES: usize = 64 * 1024;
+
 pub struct WavRecorder {
-    file: File,
+    writer: BufWriter<File>,
+    pcm_scratch: Vec<u8>,
     data_bytes: u32,
     path: PathBuf,
 }
@@ -38,21 +41,21 @@ fn timestamp_compact() -> String {
     format!("{year:04}{month:02}{day:02}-{hour:02}{min:02}{sec:02}")
 }
 
-fn write_wav_header(file: &mut File, data_bytes: u32) -> std::io::Result<()> {
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(b"RIFF")?;
-    file.write_all(&36u32.saturating_add(data_bytes).to_le_bytes())?;
-    file.write_all(b"WAVE")?;
-    file.write_all(b"fmt ")?;
-    file.write_all(&16u32.to_le_bytes())?;
-    file.write_all(&1u16.to_le_bytes())?;
-    file.write_all(&1u16.to_le_bytes())?;
-    file.write_all(&TARGET_SAMPLE_RATE.to_le_bytes())?;
-    file.write_all(&(TARGET_SAMPLE_RATE * 2).to_le_bytes())?;
-    file.write_all(&2u16.to_le_bytes())?;
-    file.write_all(&16u16.to_le_bytes())?;
-    file.write_all(b"data")?;
-    file.write_all(&data_bytes.to_le_bytes())?;
+fn write_wav_header<W: Write + Seek>(writer: &mut W, data_bytes: u32) -> std::io::Result<()> {
+    writer.seek(SeekFrom::Start(0))?;
+    writer.write_all(b"RIFF")?;
+    writer.write_all(&36u32.saturating_add(data_bytes).to_le_bytes())?;
+    writer.write_all(b"WAVE")?;
+    writer.write_all(b"fmt ")?;
+    writer.write_all(&16u32.to_le_bytes())?;
+    writer.write_all(&1u16.to_le_bytes())?;
+    writer.write_all(&1u16.to_le_bytes())?;
+    writer.write_all(&TARGET_SAMPLE_RATE.to_le_bytes())?;
+    writer.write_all(&(TARGET_SAMPLE_RATE * 2).to_le_bytes())?;
+    writer.write_all(&2u16.to_le_bytes())?;
+    writer.write_all(&16u16.to_le_bytes())?;
+    writer.write_all(b"data")?;
+    writer.write_all(&data_bytes.to_le_bytes())?;
     Ok(())
 }
 
@@ -61,10 +64,12 @@ impl WavRecorder {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut file = File::create(path)?;
-        write_wav_header(&mut file, 0)?;
+        let file = File::create(path)?;
+        let mut writer = BufWriter::with_capacity(WAV_BUF_BYTES, file);
+        write_wav_header(&mut writer, 0)?;
         Ok(Self {
-            file,
+            writer,
+            pcm_scratch: Vec::with_capacity(4096),
             data_bytes: 0,
             path: path.to_path_buf(),
         })
@@ -72,7 +77,6 @@ impl WavRecorder {
 
     pub fn create_session_wav(dir: &Path) -> std::io::Result<Self> {
         fs::create_dir_all(dir)?;
-        // Best-effort cleanup of older session WAV files (ignore locked ones on Windows).
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
@@ -116,38 +120,38 @@ impl WavRecorder {
         };
         let filename = format!("{}-{slug}.wav", timestamp_compact());
         let path = dir.join(filename);
-        let mut file = File::create(&path)?;
-        write_wav_header(&mut file, 0)?;
-        Ok(Self {
-            file,
-            data_bytes: 0,
-            path,
-        })
+        Self::create_at_path(&path)
     }
 
+    /// Streams 16 kHz mono PCM directly into the 64 KB BufWriter with zero heap growth,
+    /// safe for multi-hour continuous recordings.
     pub fn push_f32(&mut self, samples: &[f32]) {
-        let mut buf = Vec::with_capacity(samples.len() * 2);
+        self.pcm_scratch.clear();
+        let needed = samples.len() * 2;
+        if self.pcm_scratch.capacity() < needed {
+            self.pcm_scratch.reserve(needed - self.pcm_scratch.capacity());
+        }
         for &s in samples {
             let clamped = s.clamp(-1.0, 1.0);
             let pcm = (clamped * i16::MAX as f32) as i16;
-            buf.extend_from_slice(&pcm.to_le_bytes());
+            self.pcm_scratch.extend_from_slice(&pcm.to_le_bytes());
         }
-        if self.file.write_all(&buf).is_ok() {
-            self.data_bytes = self.data_bytes.saturating_add(buf.len() as u32);
+        if self.writer.write_all(&self.pcm_scratch).is_ok() {
+            self.data_bytes = self.data_bytes.saturating_add(self.pcm_scratch.len() as u32);
         }
     }
 
     pub fn finish(mut self) -> PathBuf {
-        let _ = write_wav_header(&mut self.file, self.data_bytes);
-        let _ = self.file.flush();
+        let _ = write_wav_header(&mut self.writer, self.data_bytes);
+        let _ = self.writer.flush();
         self.path.clone()
     }
 }
 
 impl Drop for WavRecorder {
     fn drop(&mut self) {
-        let _ = write_wav_header(&mut self.file, self.data_bytes);
-        let _ = self.file.flush();
+        let _ = write_wav_header(&mut self.writer, self.data_bytes);
+        let _ = self.writer.flush();
     }
 }
 

@@ -130,6 +130,7 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
         .unwrap_or(false);
 
     // Start hidden and reveal from JS after theme + DOM + double-rAF to prevent white flash.
+    // Apply low-memory WebView2 flags to reduce idle RAM footprint across subprocesses.
     let window =
         WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
             .title("Nava")
@@ -138,6 +139,7 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
             .resizable(true)
             .visible(false)
             .devtools(!hardened)
+            .additional_browser_args("--renderer-process-limit=1 --js-flags=--max-old-space-size=48 --disable-gpu-shader-disk-cache --disable-extensions --disable-features=TranslateUI,AutofillServerCommunication,MediaRouter")
             .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
             .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
             .center()

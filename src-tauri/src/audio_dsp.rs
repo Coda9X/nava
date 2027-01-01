@@ -1,14 +1,16 @@
+/// Applies gain with a smooth soft-knee limiter (tanh) so loud speech does not harsh-clip
+/// or distort even at elevated gain settings.
 pub fn apply_gain_soft_clip(samples: &mut [f32], gain: f32) {
     let safe_gain = if gain.is_finite() {
         gain.clamp(0.5, 3.0)
     } else {
         1.0
     };
-    if (safe_gain - 1.0).abs() < 0.001 && samples.iter().all(|s| s.abs() <= 0.95) {
+    if (safe_gain - 1.0).abs() < 0.001 && samples.iter().all(|s| s.abs() <= 0.92) {
         return;
     }
-    const KNEE: f32 = 0.85;
-    const SPAN: f32 = 0.15;
+    const KNEE: f32 = 0.72;
+    const SPAN: f32 = 0.28;
     for sample in samples.iter_mut() {
         let boosted = *sample * safe_gain;
         let abs = boosted.abs();

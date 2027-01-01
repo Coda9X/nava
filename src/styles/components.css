@@ -171,6 +171,7 @@
   border-radius: 99px;
   overflow: hidden;
   margin-top: 10px;
+  direction: ltr;
 }
 
 .progress-fill {
@@ -415,6 +416,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  direction: ltr;
 }
 
 .download-progress .progress-bar {
@@ -920,12 +922,14 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  direction: ltr;
 }
 
 .range-control input[type="range"] {
   width: 140px;
   accent-color: var(--accent);
   cursor: pointer;
+  direction: ltr;
 }
 
 .ltr-text {
@@ -1238,6 +1242,7 @@ button,
   min-width: 80px;
   accent-color: var(--accent);
   cursor: pointer;
+  direction: ltr;
 }
 
 .audio-time-label {
