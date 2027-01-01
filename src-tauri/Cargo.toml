@@ -3,7 +3,7 @@ name = "nava"
 version = "0.1.1-beta"
 description = "Nava offline desktop application"
 license = "AGPL-3.0-only"
-edition = "2026"
+edition = "2021"
 
 [lib]
 name = "nava_lib"
