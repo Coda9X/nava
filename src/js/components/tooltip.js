@@ -1,4 +1,6 @@
-export function installCustomTooltips() {
+export function installCustomTooltips(options = {}) {
+  const onVisibilityChange =
+    typeof options.onVisibilityChange === "function" ? options.onVisibilityChange : null;
   if (document.getElementById("navaTooltip")) {
     return;
   }
@@ -10,8 +12,12 @@ export function installCustomTooltips() {
   let activeTarget = null;
 
   const hide = () => {
+    const wasVisible = tip.classList.contains("show");
     tip.classList.remove("show");
     activeTarget = null;
+    if (wasVisible && onVisibilityChange) {
+      onVisibilityChange(false);
+    }
   };
 
   const show = (target) => {
@@ -36,6 +42,9 @@ export function installCustomTooltips() {
     left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, left));
     tip.style.top = `${top}px`;
     tip.style.left = `${left}px`;
+    if (onVisibilityChange) {
+      onVisibilityChange(true);
+    }
   };
 
   document.addEventListener("mouseover", (event) => {

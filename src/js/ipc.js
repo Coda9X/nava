@@ -72,6 +72,13 @@ export const ipc = {
   deleteRecordings: (paths) => safeInvoke("delete_recordings", { paths }),
   setMicGain: (gain) => safeInvoke("set_mic_gain", { gain }),
   setMicMonitor: (enabled) => safeInvoke("set_mic_monitor", { enabled }),
+  setMicDspSettings: ({ boostEnabled, hpfEnabled, noiseGate, compressorEnabled }) =>
+    safeInvoke("set_mic_dsp_settings", {
+      boostEnabled,
+      hpfEnabled,
+      noiseGate,
+      compressorEnabled,
+    }),
   getLogicalCpuCount: () => safeInvoke("get_logical_cpu_count"),
   listMicDevices: () => safeInvoke("list_mic_devices"),
   toggleMicMute: () => safeInvoke("toggle_mic_mute"),

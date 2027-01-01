@@ -3,7 +3,7 @@ use crate::asr_engine::{
     WordTimestamp,
 };
 use crate::audio_decoder::{StreamingResampler, TARGET_SAMPLE_RATE};
-use crate::audio_dsp::apply_gain_soft_clip;
+use crate::audio_dsp::{MicDspChain, MicDspParams};
 use crate::config;
 use crate::loopback;
 use crate::recordings::WavRecorder;
@@ -68,6 +68,10 @@ pub struct MicController {
     recording: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
     gain_bits: Arc<AtomicU32>,
+    boost_enabled: Arc<AtomicBool>,
+    hpf_enabled: Arc<AtomicBool>,
+    noise_gate_bits: Arc<AtomicU32>,
+    compressor_enabled: Arc<AtomicBool>,
     monitor_enabled: Arc<AtomicBool>,
     standalone_monitor_stop: Option<Arc<AtomicBool>>,
     stop_flag: Option<Arc<AtomicBool>>,
@@ -83,6 +87,10 @@ impl Default for MicController {
             recording: Arc::new(AtomicBool::new(false)),
             muted: Arc::new(AtomicBool::new(false)),
             gain_bits: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            boost_enabled: Arc::new(AtomicBool::new(false)),
+            hpf_enabled: Arc::new(AtomicBool::new(true)),
+            noise_gate_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            compressor_enabled: Arc::new(AtomicBool::new(true)),
             monitor_enabled: Arc::new(AtomicBool::new(false)),
             standalone_monitor_stop: None,
             stop_flag: None,
@@ -122,6 +130,22 @@ impl MicController {
             1.0
         };
         self.gain_bits.store(clamped.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_dsp_params(&self, params: MicDspParams) {
+        self.set_gain(params.gain);
+        self.boost_enabled
+            .store(params.boost_enabled, Ordering::Relaxed);
+        self.hpf_enabled.store(params.hpf_enabled, Ordering::Relaxed);
+        let safe_gate = if params.noise_gate.is_finite() {
+            params.noise_gate.clamp(0.0, 0.15)
+        } else {
+            0.0
+        };
+        self.noise_gate_bits
+            .store(safe_gate.to_bits(), Ordering::Relaxed);
+        self.compressor_enabled
+            .store(params.compressor_enabled, Ordering::Relaxed);
     }
 
     pub fn is_type_output(&self) -> bool {
@@ -674,7 +698,7 @@ pub fn start_dictation_loop(
         return Ok(controller.snapshot());
     }
 
-    let (capture_source, mic_gain, monitor_enabled, save_recordings, cpu_threads) = app
+    let (capture_source, dsp_params, monitor_enabled, save_recordings, cpu_threads) = app
         .state::<AppState>()
         .config
         .lock()
@@ -682,16 +706,22 @@ pub fn start_dictation_loop(
         .map(|c| {
             (
                 c.capture_source.clone(),
-                c.mic_gain,
+                MicDspParams {
+                    gain: c.mic_gain,
+                    boost_enabled: c.mic_boost_enabled,
+                    hpf_enabled: c.mic_hpf_enabled,
+                    noise_gate: c.mic_noise_gate,
+                    compressor_enabled: c.mic_compressor_enabled,
+                },
                 c.mic_monitor_enabled,
                 c.save_recordings,
                 c.cpu_threads as usize,
             )
         })
-        .unwrap_or_else(|| ("mic".to_string(), 1.0, false, false, 2));
+        .unwrap_or_else(|| ("mic".to_string(), MicDspParams::default(), false, true, 2));
 
     controller.stop_standalone_monitor();
-    controller.set_gain(mic_gain);
+    controller.set_dsp_params(dsp_params);
     controller.set_monitor(monitor_enabled);
     controller.type_output = type_output;
 
@@ -742,6 +772,10 @@ pub fn start_dictation_loop(
     let muted_flag = controller.muted.clone();
     let muted_cb = controller.muted.clone();
     let gain_bits = controller.gain_bits.clone();
+    let boost_flag = controller.boost_enabled.clone();
+    let hpf_flag = controller.hpf_enabled.clone();
+    let noise_gate_bits = controller.noise_gate_bits.clone();
+    let comp_flag = controller.compressor_enabled.clone();
     let monitor_flag = controller.monitor_enabled.clone();
     let is_mic_source = capture_source == "mic";
 
@@ -989,13 +1023,20 @@ pub fn start_dictation_loop(
             (None, None)
         };
         let push_frame_samples: usize = 1280;
+        let mut dsp_chain = MicDspChain::new(sample_rate);
 
         while !stop_clone.load(Ordering::SeqCst) {
             match rx.recv() {
                 Ok(MicMsg::Audio(mut chunk)) => {
-                    let gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
+                    let params = MicDspParams {
+                        gain: f32::from_bits(gain_bits.load(Ordering::Relaxed)),
+                        boost_enabled: boost_flag.load(Ordering::Relaxed),
+                        hpf_enabled: hpf_flag.load(Ordering::Relaxed),
+                        noise_gate: f32::from_bits(noise_gate_bits.load(Ordering::Relaxed)),
+                        compressor_enabled: comp_flag.load(Ordering::Relaxed),
+                    };
                     if !muted_flag.load(Ordering::Relaxed) {
-                        apply_gain_soft_clip(&mut chunk, gain);
+                        dsp_chain.process_in_place(&mut chunk, params);
                     }
                     if let Some(mtx) = monitor_tx.as_ref() {
                         if monitor_flag.load(Ordering::Relaxed) {

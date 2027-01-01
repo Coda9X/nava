@@ -81,6 +81,10 @@ const appState = {
     updateCheckInterval: "daily",
     saveRecordings: false,
     micGain: 1.0,
+    micBoostEnabled: false,
+    micHpfEnabled: true,
+    micNoiseGate: 0.0,
+    micCompressorEnabled: true,
     micMonitorEnabled: false,
     cpuThreads: 2,
     memoryLimitMb: 512,
@@ -233,6 +237,21 @@ async function handleConfigChange(partial, liveAudio = false) {
   try {
     if (liveAudio && "micGain" in partial) {
       await ipc.setMicGain(appState.config.micGain);
+      return;
+    }
+    if (
+      liveAudio &&
+      ("micBoostEnabled" in partial ||
+        "micHpfEnabled" in partial ||
+        "micNoiseGate" in partial ||
+        "micCompressorEnabled" in partial)
+    ) {
+      await ipc.setMicDspSettings({
+        boostEnabled: Boolean(appState.config.micBoostEnabled),
+        hpfEnabled: appState.config.micHpfEnabled !== false,
+        noiseGate: Number(appState.config.micNoiseGate ?? 0),
+        compressorEnabled: appState.config.micCompressorEnabled !== false,
+      });
       return;
     }
     if (liveAudio && "micMonitorEnabled" in partial) {

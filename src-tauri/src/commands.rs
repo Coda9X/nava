@@ -522,6 +522,20 @@ pub async fn set_floating_menu_expanded(
 }
 
 #[tauri::command]
+pub fn set_floating_interactive_regions(
+    app: AppHandle,
+    rects: Vec<floating_window::RegionRect>,
+) -> Result<(), String> {
+    floating_window::set_interactive_regions(&app, &rects);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_floating_direction(app: AppHandle) -> Result<String, String> {
+    Ok(floating_window::get_floating_direction(&app))
+}
+
+#[tauri::command]
 pub fn save_floating_position(
     state: State<'_, AppState>,
     x: i32,
@@ -866,6 +880,41 @@ pub fn set_mic_gain(state: State<'_, AppState>, gain: f32) -> Result<f32, String
     let saved = config::save_config(&cfg).map_err(|err| err.to_string())?;
     *cfg = saved;
     Ok(clamped)
+}
+
+#[tauri::command]
+pub fn set_mic_dsp_settings(
+    state: State<'_, AppState>,
+    boost_enabled: bool,
+    hpf_enabled: bool,
+    noise_gate: f32,
+    compressor_enabled: bool,
+) -> Result<(), String> {
+    let safe_gate = if noise_gate.is_finite() {
+        (noise_gate.clamp(0.0, 0.15) * 1000.0).round() / 1000.0
+    } else {
+        0.0
+    };
+    let mut cfg = state.config.lock().map_err(|err| err.to_string())?;
+    cfg.mic_boost_enabled = boost_enabled;
+    cfg.mic_hpf_enabled = hpf_enabled;
+    cfg.mic_noise_gate = safe_gate;
+    cfg.mic_compressor_enabled = compressor_enabled;
+    let saved = config::save_config(&cfg).map_err(|err| err.to_string())?;
+    let gain = saved.mic_gain;
+    *cfg = saved;
+    drop(cfg);
+
+    if let Ok(mic_guard) = state.mic.lock() {
+        mic_guard.set_dsp_params(crate::audio_dsp::MicDspParams {
+            gain,
+            boost_enabled,
+            hpf_enabled,
+            noise_gate: safe_gate,
+            compressor_enabled,
+        });
+    }
+    Ok(())
 }
 
 #[tauri::command]

@@ -108,6 +108,14 @@ pub struct AppConfig {
     #[serde(default = "default_mic_gain")]
     pub mic_gain: f32,
     #[serde(default)]
+    pub mic_boost_enabled: bool,
+    #[serde(default = "default_true")]
+    pub mic_hpf_enabled: bool,
+    #[serde(default)]
+    pub mic_noise_gate: f32,
+    #[serde(default = "default_true")]
+    pub mic_compressor_enabled: bool,
+    #[serde(default)]
     pub mic_monitor_enabled: bool,
     #[serde(default = "default_cpu_threads")]
     pub cpu_threads: u32,
@@ -170,6 +178,10 @@ impl Default for AppConfig {
             update_check_interval: default_update_interval(),
             save_recordings: true,
             mic_gain: default_mic_gain(),
+            mic_boost_enabled: false,
+            mic_hpf_enabled: true,
+            mic_noise_gate: 0.0,
+            mic_compressor_enabled: true,
             mic_monitor_enabled: false,
             cpu_threads: default_cpu_threads(),
             memory_limit_mb: default_memory_limit_mb(),
@@ -199,6 +211,10 @@ impl AppConfig {
             self.mic_gain = default_mic_gain();
         }
         self.mic_gain = (self.mic_gain.clamp(0.5, 3.0) * 100.0).round() / 100.0;
+        if !self.mic_noise_gate.is_finite() {
+            self.mic_noise_gate = 0.0;
+        }
+        self.mic_noise_gate = (self.mic_noise_gate.clamp(0.0, 0.15) * 1000.0).round() / 1000.0;
         let max_threads = logical_cpu_count().max(1);
         self.cpu_threads = self.cpu_threads.clamp(1, max_threads);
         self.memory_limit_mb = self.memory_limit_mb.clamp(64, 4096);
@@ -342,6 +358,10 @@ mod tests {
             update_check_interval: "hourly".to_string(),
             save_recordings: true,
             mic_gain: 1.5,
+            mic_boost_enabled: false,
+            mic_hpf_enabled: true,
+            mic_noise_gate: 0.0,
+            mic_compressor_enabled: true,
             mic_monitor_enabled: true,
             cpu_threads: 2,
             memory_limit_mb: 768,

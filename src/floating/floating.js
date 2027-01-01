@@ -43,6 +43,7 @@ const state = {
   dockEdge: null,
   dockCollapsed: false,
   menuExpanded: false,
+  menuTransitioning: false,
   previewExpanded: false,
   previewDirection: null,
   previewTimer: null,
@@ -112,36 +113,92 @@ function cancelDockCollapse() {
   }
 }
 
-async function restoreWindowHeight() {
-  if (!state.menuExpanded) {
+const MENU_PADDING = 8;
+
+function getCurrentDirection() {
+  return barStage.classList.contains("menu-open-down") ? "down" : "up";
+}
+
+function setStageDirection(dir) {
+  const isDown = dir === "down";
+  barStage.classList.toggle("menu-open-down", isDown);
+  barStage.classList.toggle("menu-open-up", !isDown);
+}
+
+function pushRect(list, el, pad, radius) {
+  if (!el) {
     return;
   }
+  const r = el.getBoundingClientRect();
+  if (r.width <= 1 || r.height <= 1) {
+    return;
+  }
+  list.push({
+    x: Math.max(0, r.left - pad),
+    y: Math.max(0, r.top - pad),
+    width: Math.min(window.innerWidth, r.width + pad * 2),
+    height: Math.min(window.innerHeight, r.height + pad * 2),
+    radius,
+  });
+}
+
+let regionRafId = 0;
+
+function syncInteractiveRegion() {
+  if (regionRafId) {
+    cancelAnimationFrame(regionRafId);
+  }
+  regionRafId = requestAnimationFrame(() => {
+    regionRafId = 0;
+    const rects = [];
+    if (state.dockCollapsed) {
+      pushRect(rects, dockHandle, 4, 12);
+    } else {
+      const barRadius = parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue("--bar-radius")
+      );
+      const r = Number.isFinite(barRadius) ? barRadius : 24;
+      pushRect(rects, barEl, MENU_PADDING, r + MENU_PADDING);
+    }
+    for (const { menu } of allMenus()) {
+      if (menu.classList.contains("open")) {
+        pushRect(rects, menu, 10, 18);
+      }
+    }
+    if (livePreviewStrip && !livePreviewStrip.classList.contains("hidden")) {
+      pushRect(rects, livePreviewStrip, 10, 20);
+    }
+    const tipEl = document.getElementById("navaTooltip");
+    if (tipEl && tipEl.classList.contains("show")) {
+      pushRect(rects, tipEl, 6, 12);
+    }
+    if (rects.length > 0) {
+      invoke("set_floating_interactive_regions", { rects }).catch(() => {});
+    }
+  });
+}
+
+function restoreWindowHeight() {
   state.menuExpanded = false;
   state.previewExpanded = false;
   state.previewDirection = null;
-  barStage.classList.remove("menu-open-up", "menu-open-down");
-  try {
-    await invoke("set_floating_menu_expanded", {
-      expanded: false,
-      extraHeight: MENU_EXTRA_HEIGHT,
-    });
-  } catch (_err) {}
+  syncInteractiveRegion();
 }
 
-async function closeAllMenus() {
+function closeAllMenus() {
   for (const { menu, trigger } of allMenus()) {
     menu.classList.remove("open");
     trigger.classList.remove("is-open");
   }
-  await restoreWindowHeight();
+  restoreWindowHeight();
 }
 
 function positionMenu(menu, trigger, direction) {
   const triggerRect = trigger.getBoundingClientRect();
   const barRect = barEl.getBoundingClientRect();
-  const maxW = Math.max(170, Math.min(260, window.innerWidth - 12));
+  const maxW = Math.max(170, Math.min(260, window.innerWidth - 16));
   menu.style.maxWidth = `${maxW}px`;
-  const desiredLeft = Math.max(6, Math.min(window.innerWidth - maxW - 6, triggerRect.left - 40));
+  const desiredLeft = Math.max(8, Math.min(window.innerWidth - maxW - 8, triggerRect.left - 40));
   menu.style.left = `${desiredLeft}px`;
   menu.style.right = "auto";
   if (direction === "down") {
@@ -169,46 +226,25 @@ function toggleMenu(menu, trigger, refreshFn) {
     item.menu.classList.remove("open");
     item.trigger.classList.remove("is-open");
   }
-
-  const revealMenu = (direction) => {
-    requestAnimationFrame(() => {
-      positionMenu(menu, trigger, direction);
-      menu.classList.add("open");
-      trigger.classList.add("is-open");
-    });
-  };
-
-  if (!state.menuExpanded) {
-    const predictedDir = predictExpandDirection();
-    // Anchor the bar to its edge SYNCHRONOUSLY before resizing so it never jumps mid-frame!
-    barStage.classList.toggle("menu-open-up", predictedDir === "up");
-    barStage.classList.toggle("menu-open-down", predictedDir === "down");
-    state.menuExpanded = true;
-    invoke("set_floating_menu_expanded", {
-      expanded: true,
-      extraHeight: MENU_EXTRA_HEIGHT,
-    })
-      .then((res) => {
-        if (!state.menuExpanded) {
-          return;
-        }
-        const direction = res === "down" || res === "up" ? res : predictedDir;
-        barStage.classList.toggle("menu-open-up", direction === "up");
-        barStage.classList.toggle("menu-open-down", direction === "down");
-        revealMenu(direction);
-      })
-      .catch(() => {
-        if (state.menuExpanded) {
-          revealMenu(predictedDir);
-        }
-      });
-  } else {
-    const direction = barStage.classList.contains("menu-open-down") ? "down" : "up";
-    revealMenu(direction);
+  const direction = getCurrentDirection();
+  state.menuExpanded = true;
+  if (livePreviewStrip) {
+    livePreviewStrip.classList.add("hidden");
   }
+  positionMenu(menu, trigger, direction);
+  menu.classList.add("open");
+  trigger.classList.add("is-open");
+  syncInteractiveRegion();
 
   if (refreshFn) {
-    refreshFn().catch(() => {});
+    refreshFn()
+      .then(() => {
+        if (menu.classList.contains("open")) {
+          positionMenu(menu, trigger, getCurrentDirection());
+          syncInteractiveRegion();
+        }
+      })
+      .catch(() => {});
   }
 }
 
@@ -360,18 +396,9 @@ function hideLivePreview() {
     livePreviewStrip.classList.remove("is-committed");
     livePreviewStrip.textContent = "";
   }
-  if (state.previewExpanded && !state.menuExpanded) {
-    state.previewExpanded = false;
-    state.previewDirection = null;
-    barStage.classList.remove("menu-open-up", "menu-open-down");
-    invoke("set_floating_menu_expanded", {
-      expanded: false,
-      extraHeight: PREVIEW_CANVAS_EXTRA_HEIGHT,
-    }).catch(() => {});
-  } else {
-    state.previewExpanded = false;
-    state.previewDirection = null;
-  }
+  state.previewExpanded = false;
+  state.previewDirection = null;
+  syncInteractiveRegion();
 }
 
 function showLivePreviewText(text) {
@@ -386,50 +413,14 @@ function showLivePreviewText(text) {
     clearTimeout(state.previewTimer);
     state.previewTimer = null;
   }
-
-  // Expand the transparent window canvas ONCE per recording session to avoid
-  // per-line SetWindowPos jitter/flicker when text wraps to line 2, 3, etc.
-  if (!state.previewExpanded && !state.menuExpanded) {
-    const dir = predictExpandDirection();
-    state.previewDirection = dir;
-    state.previewExpanded = true;
-    barStage.classList.toggle("menu-open-up", dir === "up");
-    barStage.classList.toggle("menu-open-down", dir === "down");
-    livePreviewStrip.classList.remove("is-committed");
-    livePreviewStrip.textContent = clean;
-    invoke("set_floating_menu_expanded", {
-      expanded: true,
-      extraHeight: PREVIEW_CANVAS_EXTRA_HEIGHT,
-    })
-      .then((res) => {
-        if (!state.previewExpanded) {
-          return;
-        }
-        const finalDir = res === "down" || res === "up" ? res : dir;
-        state.previewDirection = finalDir;
-        barStage.classList.toggle("menu-open-up", finalDir === "up");
-        barStage.classList.toggle("menu-open-down", finalDir === "down");
-        requestAnimationFrame(() => {
-          livePreviewStrip.classList.remove("hidden");
-          livePreviewStrip.scrollTop = livePreviewStrip.scrollHeight;
-        });
-      })
-      .catch(() => {
-        livePreviewStrip.classList.remove("hidden");
-      });
-    return;
-  }
-
-  if (state.menuExpanded) {
-    return;
-  }
-
+  state.previewExpanded = true;
   livePreviewStrip.classList.remove("is-committed");
   if (livePreviewStrip.textContent !== clean) {
     livePreviewStrip.textContent = clean;
   }
   livePreviewStrip.classList.remove("hidden");
   livePreviewStrip.scrollTop = livePreviewStrip.scrollHeight;
+  syncInteractiveRegion();
 }
 
 function flashCommittedPreview(text) {
@@ -747,12 +738,16 @@ dragHandle.addEventListener("mousedown", async (event) => {
   if (event.button !== 0) {
     return;
   }
-  await closeAllMenus();
+  closeAllMenus();
   cancelDockCollapse();
   try {
     const currentWin = windowApi?.getCurrentWindow?.();
     if (currentWin && typeof currentWin.startDragging === "function") {
       await currentWin.startDragging();
+    }
+    const dir = await invoke("get_floating_direction");
+    if (dir === "up" || dir === "down") {
+      setStageDirection(dir);
     }
     if (state.mode === "dock") {
       const edge = await invoke("snap_floating_to_edge");
@@ -760,6 +755,7 @@ dragHandle.addEventListener("mousedown", async (event) => {
         state.dockEdge = edge;
       }
     }
+    syncInteractiveRegion();
   } catch (_err) {}
 });
 
@@ -848,7 +844,7 @@ btnCloseBar.addEventListener("click", async () => {
 });
 
 async function bootstrap() {
-  installCustomTooltips();
+  installCustomTooltips({ onVisibilityChange: syncInteractiveRegion });
 
   try {
     const config = await invoke("get_config");
@@ -921,7 +917,15 @@ async function bootstrap() {
     });
   }
 
+  try {
+    const dir = await invoke("get_floating_direction");
+    setStageDirection(dir === "down" ? "down" : predictExpandDirection());
+  } catch (_err) {
+    setStageDirection(predictExpandDirection());
+  }
+
   requestAnimationFrame(() => {
+    syncInteractiveRegion();
     requestAnimationFrame(() => {
       invoke("floating_bar_ready");
     });

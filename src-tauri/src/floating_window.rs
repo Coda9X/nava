@@ -1,8 +1,25 @@
 use crate::config::FloatingBarConfig;
+use serde::Deserialize;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 pub const FLOATING_WINDOW_LABEL: &str = "floating";
 pub const FLOATING_CONFIG_UPDATED_EVENT: &str = "floating-config-updated";
+pub const MENU_CANVAS_HEIGHT: f64 = 200.0;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RegionRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub radius: f64,
+}
+
+pub fn canvas_dimensions(scale_percent: u32) -> (f64, f64) {
+    let (width, height) = scaled_dimensions(scale_percent);
+    (width, height + MENU_CANVAS_HEIGHT)
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct MonitorRect {
@@ -139,7 +156,7 @@ fn collect_monitors(app: &AppHandle) -> Vec<MonitorRect> {
 
 pub fn create_floating_window(app: &AppHandle, cfg: &FloatingBarConfig) -> tauri::Result<()> {
     let hardened = crate::is_hardened_for_app(app);
-    let (width, height) = scaled_dimensions(cfg.scale_percent);
+    let (width, height) = canvas_dimensions(cfg.scale_percent);
     let monitors = collect_monitors(app);
     let (mut x, mut y) =
         clamp_position_to_monitors(cfg.x, cfg.y, width as i32, height as i32, &monitors);
@@ -183,11 +200,6 @@ pub fn create_floating_window(app: &AppHandle, cfg: &FloatingBarConfig) -> tauri
     let app_handle = app.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::Moved(pos) = event {
-            // Do not overwrite saved position while the menu is temporarily expanded.
-            let is_expanded = PRE_EXPAND_BOUNDS.lock().ok().map(|g| g.is_some()).unwrap_or(false);
-            if is_expanded {
-                return;
-            }
             let state = app_handle.state::<crate::AppState>();
             if let Ok(mut guard) = state.config.lock() {
                 if guard.floating_bar.x != Some(pos.x) || guard.floating_bar.y != Some(pos.y) {
@@ -221,7 +233,7 @@ pub fn destroy_floating_window(app: &AppHandle) -> tauri::Result<()> {
 
 pub fn update_floating_geometry(app: &AppHandle, cfg: &FloatingBarConfig) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(FLOATING_WINDOW_LABEL) {
-        let (width, height) = scaled_dimensions(cfg.scale_percent);
+        let (width, height) = canvas_dimensions(cfg.scale_percent);
         let monitors = collect_monitors(app);
         let current_pos = window.outer_position().ok();
         let base_x = cfg.x.or_else(|| current_pos.map(|p| p.x));
@@ -343,89 +355,89 @@ pub fn set_dock_collapsed_bounds(
     Some(detected_edge.to_string())
 }
 
-use std::sync::Mutex;
-
 #[cfg(target_os = "windows")]
-fn set_window_bounds_atomic(window: &tauri::WebviewWindow, x: i32, y: i32, width: i32, height: i32) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER,
+pub fn set_interactive_regions(app: &AppHandle, rects: &[RegionRect]) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        CombineRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, HRGN, RGN_OR,
     };
-    if let Ok(hwnd) = window.hwnd() {
-        unsafe {
-            SetWindowPos(
-                hwnd.0,
-                std::ptr::null_mut(),
-                x,
-                y,
-                width,
-                height,
-                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS,
-            );
+
+    let Some(window) = app.get_webview_window(FLOATING_WINDOW_LABEL) else {
+        return;
+    };
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    if rects.is_empty() {
+        return;
+    }
+    let sf = window.scale_factor().unwrap_or(1.0);
+    unsafe {
+        let mut combined: HRGN = std::ptr::null_mut();
+        for r in rects {
+            let left = (r.x * sf).floor() as i32;
+            let top = (r.y * sf).floor() as i32;
+            let right = ((r.x + r.width) * sf).ceil() as i32;
+            let bottom = ((r.y + r.height) * sf).ceil() as i32;
+            if right <= left || bottom <= top {
+                continue;
+            }
+            let max_d = (right - left).min(bottom - top);
+            let d = ((r.radius * 2.0 * sf).round() as i32).clamp(0, max_d);
+            let part = CreateRoundRectRgn(left, top, right + 1, bottom + 1, d, d);
+            if part.is_null() {
+                continue;
+            }
+            if combined.is_null() {
+                combined = part;
+            } else {
+                CombineRgn(combined, combined, part, RGN_OR);
+                DeleteObject(part);
+            }
+        }
+        if !combined.is_null() {
+            let ok = SetWindowRgn(hwnd.0, combined, 1);
+            if ok == 0 {
+                DeleteObject(combined);
+            }
         }
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-fn set_window_bounds_atomic(window: &tauri::WebviewWindow, x: i32, y: i32, width: i32, height: i32) {
-    let _ = window.set_size(PhysicalSize::new(width as u32, height as u32));
-    let _ = window.set_position(PhysicalPosition::new(x, y));
-}
+pub fn set_interactive_regions(_app: &AppHandle, _rects: &[RegionRect]) {}
 
-static PRE_EXPAND_BOUNDS: Mutex<Option<(i32, i32, u32, u32)>> = Mutex::new(None);
+pub fn get_floating_direction(app: &AppHandle) -> String {
+    let Some(window) = app.get_webview_window(FLOATING_WINDOW_LABEL) else {
+        return "up".to_string();
+    };
+    let Ok(pos) = window.outer_position() else {
+        return "up".to_string();
+    };
+    let Ok(size) = window.outer_size() else {
+        return "up".to_string();
+    };
+    let monitors = collect_monitors(app);
+    let Some(monitor) = find_monitor_for_point(pos.x, pos.y, &monitors) else {
+        return "up".to_string();
+    };
+    let center_y = pos.y + (size.height as i32) / 2;
+    let monitor_mid_y = monitor.y + (monitor.height as i32) / 2;
+    if center_y < monitor_mid_y {
+        "down".to_string()
+    } else {
+        "up".to_string()
+    }
+}
 
 pub fn set_menu_expanded_bounds(
     app: &AppHandle,
-    cfg: &FloatingBarConfig,
+    _cfg: &FloatingBarConfig,
     expanded: bool,
-    extra_height: u32,
+    _extra_height: u32,
 ) -> Option<String> {
-    let window = app.get_webview_window(FLOATING_WINDOW_LABEL)?;
-    let (base_w, base_h) = scaled_dimensions(cfg.scale_percent);
-    let fw_u = base_w as u32;
-    let fh_u = base_h as u32;
-    let pos = window.outer_position().ok()?;
-    let current_size = window.outer_size().ok()?;
-    let monitors = collect_monitors(app);
-    let monitor = find_monitor_for_point(pos.x, pos.y, &monitors)?;
-    let scale_factor = window.scale_factor().unwrap_or(1.0);
-    let extra_px = ((extra_height.clamp(32, 320) as f64) * scale_factor).round() as u32;
-
     if expanded {
-        if let Ok(mut guard) = PRE_EXPAND_BOUNDS.lock() {
-            if guard.is_none() {
-                *guard = Some((pos.x, pos.y, current_size.width, current_size.height));
-            }
-        }
-        let (orig_x, orig_y, _orig_w, orig_h) = PRE_EXPAND_BOUNDS
-            .lock()
-            .ok()
-            .and_then(|g| *g)
-            .unwrap_or((pos.x, pos.y, fw_u, fh_u));
-        let bar_center_y = orig_y + (orig_h as i32) / 2;
-        let monitor_mid_y = monitor.y + (monitor.height as i32) / 2;
-        let open_down = bar_center_y < monitor_mid_y;
-        let max_allowed_h = (monitor.height as i32 - 16).max(fh_u as i32) as u32;
-        let next_h = (fh_u + extra_px).min(max_allowed_h);
-        let max_y = (monitor.y + monitor.height as i32 - next_h as i32).max(monitor.y);
-        let next_y = if open_down {
-            orig_y.clamp(monitor.y, max_y)
-        } else {
-            (orig_y + orig_h as i32 - next_h as i32).clamp(monitor.y, max_y)
-        };
-        let max_x = (monitor.x + monitor.width as i32 - fw_u as i32).max(monitor.x);
-        let clamped_x = orig_x.clamp(monitor.x, max_x);
-        // Single atomic SetWindowPos call avoids double DWM/WebView2 redraws & flicker.
-        set_window_bounds_atomic(&window, clamped_x, next_y, fw_u as i32, next_h as i32);
-        apply_no_activate_style(&window);
-        Some(if open_down { "down" } else { "up" }.to_string())
+        Some(get_floating_direction(app))
     } else {
-        let saved = PRE_EXPAND_BOUNDS.lock().ok().and_then(|mut g| g.take());
-        if let Some((orig_x, orig_y, orig_w, orig_h)) = saved {
-            set_window_bounds_atomic(&window, orig_x, orig_y, orig_w as i32, orig_h as i32);
-        } else {
-            set_window_bounds_atomic(&window, pos.x, pos.y, fw_u as i32, fh_u as i32);
-        }
-        apply_no_activate_style(&window);
         Some("closed".to_string())
     }
 }

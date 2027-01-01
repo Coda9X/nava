@@ -17,6 +17,43 @@ export function renderAudioSettingsTab(
       </div>
       <div class="setting-row">
         <div>
+          <div class="row-title">بوست گفتار (+6 dB)</div>
+          <div class="page-subtitle">تقویت اضافی صداهای ضعیف قبل از کمپرسور و لیمیتر ایمن</div>
+        </div>
+        <button class="btn btn-toggle ${cfg.micBoostEnabled ? "active" : ""}" id="settingsMicBoostToggle" type="button">
+          ${cfg.micBoostEnabled ? "روشن" : "خاموش"}
+        </button>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="row-title">فیلتر پایین‌بر (High-Pass 100Hz)</div>
+          <div class="page-subtitle">حذف نویزهای بم، صدای فن و لرزش میز از ورودی میکروفون</div>
+        </div>
+        <button class="btn btn-toggle ${cfg.micHpfEnabled !== false ? "active" : ""}" id="settingsMicHpfToggle" type="button">
+          ${cfg.micHpfEnabled !== false ? "روشن" : "خاموش"}
+        </button>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="row-title">گیت نویز (Noise Gate)</div>
+          <div class="page-subtitle">تضعیف نرم نویز پس‌زمینه زیر آستانه انتخابی (۰٪ خاموش تا ۱۵٪)</div>
+        </div>
+        <div class="range-control">
+          <input id="settingsMicNoiseGateSlider" type="range" min="0" max="15" step="1" value="${Math.round(Number(cfg.micNoiseGate ?? 0) * 100)}">
+          <span class="version-badge" id="settingsMicNoiseGateValue">${Math.round(Number(cfg.micNoiseGate ?? 0) * 100)}%</span>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="row-title">کمپرسور نرم گفتار</div>
+          <div class="page-subtitle">یکنواخت‌سازی بلندی صداهای آرام و بلند برای دقت بیشتر تشخیص</div>
+        </div>
+        <button class="btn btn-toggle ${cfg.micCompressorEnabled !== false ? "active" : ""}" id="settingsMicCompressorToggle" type="button">
+          ${cfg.micCompressorEnabled !== false ? "روشن" : "خاموش"}
+        </button>
+      </div>
+      <div class="setting-row">
+        <div>
           <div class="row-title">شنیدن صدای خودم (Mic Monitor)</div>
           <div class="page-subtitle">پخش زنده ورودی پردازش‌شده برای تست کیفیت (پیش‌فرض خاموش)</div>
         </div>
@@ -47,6 +84,40 @@ export function renderAudioSettingsTab(
       gainVal.textContent = `${val.toFixed(1)}x`;
     }
     onConfigChange({ micGain: val }, true);
+  });
+
+  const boostBtn = container.querySelector("#settingsMicBoostToggle");
+  boostBtn.addEventListener("click", () => {
+    const next = !boostBtn.classList.contains("active");
+    boostBtn.classList.toggle("active", next);
+    boostBtn.textContent = next ? "روشن" : "خاموش";
+    onConfigChange({ micBoostEnabled: next }, true);
+  });
+
+  const hpfBtn = container.querySelector("#settingsMicHpfToggle");
+  hpfBtn.addEventListener("click", () => {
+    const next = !hpfBtn.classList.contains("active");
+    hpfBtn.classList.toggle("active", next);
+    hpfBtn.textContent = next ? "روشن" : "خاموش";
+    onConfigChange({ micHpfEnabled: next }, true);
+  });
+
+  const gateSlider = container.querySelector("#settingsMicNoiseGateSlider");
+  const gateVal = container.querySelector("#settingsMicNoiseGateValue");
+  gateSlider.addEventListener("input", () => {
+    const pct = Number(gateSlider.value) || 0;
+    if (gateVal) {
+      gateVal.textContent = `${pct}%`;
+    }
+    onConfigChange({ micNoiseGate: pct / 100 }, true);
+  });
+
+  const compBtn = container.querySelector("#settingsMicCompressorToggle");
+  compBtn.addEventListener("click", () => {
+    const next = !compBtn.classList.contains("active");
+    compBtn.classList.toggle("active", next);
+    compBtn.textContent = next ? "روشن" : "خاموش";
+    onConfigChange({ micCompressorEnabled: next }, true);
   });
 
   const monitorBtn = container.querySelector("#settingsMicMonitorToggle");
